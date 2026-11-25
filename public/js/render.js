@@ -2,6 +2,16 @@
 
 import { genericPath } from './form.js';
 import { formatDateTime } from './xpath.js';
+import { formatLabel, plainLabel } from './format.js';
+
+// Set formatted label HTML only when it changed (keeps selection/focus stable).
+function setHtml(el, html) {
+  if (el._html !== html) {
+    el.innerHTML = html;
+    el._html = html;
+  }
+}
+const rich = (text) => formatLabel([{ text: text ?? '' }]);
 
 export const h = (tag, attrs = {}, ...children) => {
   const el = document.createElement(tag);
@@ -20,8 +30,14 @@ let uid = 0;
 
 export class FormRenderer {
   // mediaUrl(filename) -> URL of a downloaded media file, or null if it isn't available.
-  constructor(session, container, { onChange, mediaUrl } = {}) {
+  // endScreen: element shown after the last question (the save buttons).
+  // onPage(info): called when the current page changes (paged mode).
+  constructor(session, container, { onChange, mediaUrl, endScreen, paged = false, onPage } = {}) {
     this.session = session;
+    this.endScreen = endScreen || null;
+    this.paged = paged;
+    this.onPage = onPage || (() => {});
+    this.currentKey = null;
     this.mediaUrl = mediaUrl || (() => null);
     this.container = container;
     this.onChange = onChange || (() => {});
@@ -38,8 +54,16 @@ export class FormRenderer {
     const activeNode = active && this.container.contains(active) ? this.nodeOfEl?.get(active.closest('.q')) : null;
     const caret = active && typeof active.selectionStart === 'number' ? active.selectionStart : null;
     this.nodeOfEl = new WeakMap();
+    this.units = [];
+    this.fieldList = 0;
     this.container.replaceChildren(...this.renderControls(this.session.form.controls, this.session.root));
+    if (this.endScreen) {
+      this.container.append(this.endScreen);
+      this.addUnit(this.endScreen, 'end');
+    }
+    this.container.classList.toggle('paged', this.paged);
     this.update();
+    if (this.paged) this.restorePage();
     if (activeNode && this.questionEls.has(activeNode)) {
       const input = this.questionEls.get(activeNode).querySelector('input:not(.choice-filter),select,textarea');
       if (input) {
@@ -56,7 +80,138 @@ export class FormRenderer {
   // Re-evaluate everything that depends on answers (relevance, labels, calculations, errors).
   update() {
     for (const u of this.updaters) u();
+    if (this.paged && this.units) this.ensureVisiblePage();
     this.onChange();
+  }
+
+  // ---- pages (Collect / Enketo "pages" style) -------------------------------
+  // A page is one question, or one field-list group (or field-list repeat instance),
+  // plus an "add another?" prompt after each repeat and the end screen.
+
+  addUnit(el, key) {
+    el.classList.add('page-unit');
+    this.units.push({ el, key });
+  }
+
+  isUnitVisible(u) {
+    if (u.el.hidden || u.el.closest('[hidden]')) return false;
+    // A field-list page with no relevant questions is skipped.
+    if (!u.el.classList.contains('q') && u.key !== 'end' && u.key?.type !== 'add') {
+      return [...u.el.querySelectorAll('.q')].some((q) => !q.closest('[hidden]'));
+    }
+    return true;
+  }
+
+  visibleUnits() {
+    return this.units.filter((u) => this.isUnitVisible(u));
+  }
+
+  sameKey(a, b) {
+    if (a === b) return true;
+    return !!(a && b && typeof a === 'object' && a.type === 'add' && b.type === 'add' && a.path === b.path && a.parent === b.parent);
+  }
+
+  currentUnit() {
+    return this.units.find((u) => this.sameKey(u.key, this.currentKey)) || null;
+  }
+
+  setPaged(paged) {
+    this.paged = paged;
+    this.container.classList.toggle('paged', paged);
+    if (paged) this.restorePage();
+    else this.units.forEach((u) => u.el.classList.remove('current-page'));
+  }
+
+  restorePage() {
+    const u = this.currentUnit();
+    if (u && this.isUnitVisible(u)) this.showUnit(u, { scroll: false });
+    else this.ensureVisiblePage();
+  }
+
+  // If the current page disappeared (relevance changed, repeat removed), move forward to a visible one.
+  ensureVisiblePage() {
+    const cur = this.currentUnit();
+    if (cur && this.isUnitVisible(cur)) return this.reportPage();
+    const idx = cur ? this.units.indexOf(cur) : -1;
+    const next = this.units.slice(idx + 1).find((u) => this.isUnitVisible(u)) || [...this.units].reverse().find((u) => this.isUnitVisible(u));
+    if (next) this.showUnit(next, { scroll: false });
+  }
+
+  showUnit(u, { scroll = true, focus = true } = {}) {
+    for (const x of this.units) x.el.classList.toggle('current-page', x === u);
+    this.currentKey = u.key;
+    if (scroll) {
+      const scroller = this.container.closest('.fill-main');
+      if (scroller) scroller.scrollTop = 0;
+    }
+    if (focus) {
+      const input = u.el.querySelector('input[type=text]:not(.choice-filter),input[type=number],input[type=date],input[type=time],input[type=datetime-local],textarea');
+      if (input && !input.closest('[hidden]')) input.focus({ preventScroll: true });
+    }
+    this.reportPage();
+  }
+
+  reportPage() {
+    const vis = this.visibleUnits();
+    const cur = this.currentUnit();
+    const i = vis.indexOf(cur);
+    this.onPage({ index: i, total: vis.length, atStart: i <= 0, atEnd: cur?.key === 'end' });
+  }
+
+  // Questions on a page that currently have errors (marks them touched so errors show).
+  pageErrors(u) {
+    const errs = [];
+    const qs = u.el.classList.contains('q') ? [u.el] : [...u.el.querySelectorAll('.q')];
+    for (const q of qs) {
+      if (q.hidden || q.closest('[hidden]')) continue;
+      const node = this.nodeOfEl.get(q);
+      if (!node) continue;
+      this.touched.add(node);
+      const msg = this.session.validate(node);
+      if (msg) errs.push({ node, message: msg });
+    }
+    return errs;
+  }
+
+  next() {
+    const cur = this.currentUnit();
+    if (!cur) return this.ensureVisiblePage();
+    const errs = this.pageErrors(cur);
+    if (errs.length) {
+      this.update();
+      return errs; // stay, like Collect/Enketo
+    }
+    const vis = this.visibleUnits();
+    const nxt = vis[vis.indexOf(cur) + 1];
+    if (nxt) this.showUnit(nxt);
+    return [];
+  }
+
+  prev() {
+    const vis = this.visibleUnits();
+    const prv = vis[vis.indexOf(this.currentUnit()) - 1];
+    if (prv) this.showUnit(prv);
+  }
+
+  goToNode(node) {
+    const qel = this.questionEls.get(node);
+    const u = qel && this.units.find((x) => x.el === qel || x.el.contains(qel));
+    if (u) this.showUnit(u, { focus: false });
+  }
+
+  // Labels for a "jump to" menu: [{ index, label }]
+  pageList() {
+    return this.visibleUnits().map((u, index) => {
+      if (u.key === 'end') return { index, label: '— End of form —' };
+      if (u.key?.type === 'add') return { index, label: `+ Add another (${u.el.dataset.label || 'item'})` };
+      const lbl = u.el.querySelector('.label-text, .group-label');
+      return { index, label: (lbl?.textContent || u.el.dataset.path || '').trim().slice(0, 90) };
+    });
+  }
+
+  goToIndex(i) {
+    const u = this.visibleUnits()[i];
+    if (u) this.showUnit(u);
   }
 
   changed(node, value, { structural = false } = {}) {
@@ -88,9 +243,7 @@ export class FormRenderer {
 
   label(parts, node, cls = 'label') {
     const el = h('div', { class: cls });
-    this.updaters.push(() => {
-      el.textContent = this.session.renderParts(parts, node);
-    });
+    this.updaters.push(() => setHtml(el, formatLabel(this.session.renderSegments(parts, node))));
     return el;
   }
 
@@ -124,10 +277,15 @@ export class FormRenderer {
 
   renderGroup(c, contextNode) {
     const node = c.ref ? this.resolve(c.ref, contextNode) : null;
-    const el = h('fieldset', { class: 'group' + (c.label ? '' : ' unlabeled') });
+    const isFieldList = /\bfield-list\b/.test(c.appearance);
+    const el = h('fieldset', { class: 'group' + (c.label ? '' : ' unlabeled') + (isFieldList ? ' field-list' : '') });
     if (c.label) el.append(h('legend', {}, this.label(c.label, node || contextNode, 'group-label')));
+    // A field-list group is one page; everything inside it shows together.
+    if (isFieldList && !this.fieldList) this.addUnit(el, node || el);
+    if (isFieldList) this.fieldList++;
     // Groups don't change the repeat context; only repeat instances do.
     el.append(...this.renderControls(c.children, contextNode));
+    if (isFieldList) this.fieldList--;
     if (node) this.updaters.push(() => (el.hidden = !this.session.isRelevant(node)));
     return el;
   }
@@ -146,6 +304,7 @@ export class FormRenderer {
 
     instances.forEach((inst, i) => {
       const card = h('div', { class: 'repeat-instance' });
+      card._inst = inst;
       const title = h('div', { class: 'repeat-title' }, h('span', {}, `#${i + 1}`));
       if (!fixed) {
         title.append(
@@ -160,22 +319,38 @@ export class FormRenderer {
           }, 'Remove')
         );
       }
+      const instFieldList = /\bfield-list\b/.test(c.appearance) && !this.fieldList;
+      if (instFieldList) {
+        this.addUnit(card, inst);
+        this.fieldList++;
+      }
       card.append(title, ...this.renderControls(c.children, inst));
+      if (instFieldList) this.fieldList--;
       this.updaters.push(() => (card.hidden = !s.isRelevant(inst)));
       wrap.append(card);
     });
 
     if (!fixed) {
-      wrap.append(
+      const name = c.label ? plainLabel(s.renderSegments(c.label, parent)) || 'item' : 'item';
+      const prompt = h('div', { class: 'add-repeat', 'data-label': name },
+        h('div', { class: 'paged-only add-repeat-question' }, `Add ${instances.length ? 'another' : 'a'} “${name}”?`),
         h('button', {
-          class: 'secondary add-repeat',
+          class: 'secondary',
           type: 'button',
           onclick: () => {
-            s.addRepeat(c.ref, parent);
+            const inst = s.addRepeat(c.ref, parent);
             this.render();
+            // In pages mode, go to the first page of the new instance.
+            if (this.paged) {
+              const first = this.units.find((u) => this.isUnitVisible(u) && u.el.closest('.repeat-instance')?._inst === inst);
+              if (first) this.showUnit(first);
+            }
           },
-        }, '+ Add ', c.label ? s.renderParts(c.label, parent) || 'item' : 'item')
+        }, '+ Add ', name),
+        h('div', { class: 'paged-only muted add-repeat-skip' }, 'Or press Next to continue.')
       );
+      if (!this.fieldList) this.addUnit(prompt, { type: 'add', path: c.ref, parent });
+      wrap.append(prompt);
     }
     // Hide the whole repeat if its own relevance is false (checked on the first instance or template).
     this.updaters.push(() => {
@@ -207,7 +382,11 @@ export class FormRenderer {
     if (media) wrap.append(media);
     if (c.hint) wrap.append(this.label(c.hint, node, 'hint'));
     const guidance = s.guidance(c.hint, node);
-    if (guidance) wrap.append(h('details', { class: 'guidance' }, h('summary', {}, 'Guidance'), guidance));
+    if (guidance) {
+      const g = h('div');
+      setHtml(g, rich(guidance));
+      wrap.append(h('details', { class: 'guidance' }, h('summary', {}, 'Guidance'), g));
+    }
 
     if (!isNote) {
       const widget = this.widget(c, node, type, id);
@@ -219,13 +398,14 @@ export class FormRenderer {
 
     this.questionEls.set(node, wrap);
     this.nodeOfEl.set(wrap, node);
+    if (!this.fieldList) this.addUnit(wrap, node);
     this.updaters.push(() => {
       const relevant = s.isRelevant(node);
       wrap.hidden = !relevant;
       if (!relevant) return;
       req.hidden = !s.isRequired(node);
       const msg = this.touched.has(node) || this.showAllErrors ? s.validate(node) : null;
-      err.textContent = msg || '';
+      setHtml(err, msg ? rich(msg) : '');
       wrap.classList.toggle('invalid', !!msg);
     });
     return wrap;
@@ -250,7 +430,7 @@ export class FormRenderer {
         const selected = node.value.split(/\s+/).filter(Boolean);
         if (!multi && /\bminimal\b/.test(app)) {
           const sel = h('select', { id, disabled: readonly(), onchange: (e) => set(e.target.value) }, h('option', { value: '' }, '—'));
-          for (const ch of choices) sel.append(h('option', { value: ch.value, selected: selected.includes(ch.value) }, ch.label));
+          for (const ch of choices) sel.append(h('option', { value: ch.value, selected: selected.includes(ch.value) }, plainLabel([{ text: ch.label }])));
           box.replaceChildren(sel);
           return;
         }
@@ -270,7 +450,9 @@ export class FormRenderer {
                 } else set(ch.value);
               },
             });
-            return h('label', { class: 'choice' }, input, h('span', {}, ch.label), ch.media && Object.keys(ch.media).length ? this.media(null, { small: true, media: ch.media }) : null);
+            const text = h('span', { class: 'choice-label' });
+            setHtml(text, rich(ch.label));
+            return h('label', { class: 'choice' }, input, text, ch.media && Object.keys(ch.media).length ? this.media(null, { small: true, media: ch.media }) : null);
           }),
           !multi && node.value && !readonly() ? h('button', { type: 'button', class: 'link clear', onclick: () => set('') }, 'Clear') : null,
           choices.length === 0 ? h('div', { class: 'muted' }, c.itemset ? 'No choices (check the choice filter / earlier answers)' : 'No choices') : null,
@@ -416,12 +598,14 @@ export class FormRenderer {
     const first = errors.find((e) => this.questionEls.get(e.node) && !this.questionEls.get(e.node).hidden);
     if (first) {
       const el = this.questionEls.get(first.node);
+      if (this.paged) this.goToNode(first.node);
       el.scrollIntoView({ behavior: 'smooth', block: 'center' });
       el.querySelector('input:not(.choice-filter),select,textarea')?.focus({ preventScroll: true });
     }
   }
 
   scrollTo(node) {
+    if (this.paged) this.goToNode(node);
     const el = this.questionEls.get(node);
     if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }

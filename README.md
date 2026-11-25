@@ -5,6 +5,8 @@ A small desktop app for **testing KoboToolbox forms on your computer**. Pull for
 ## Features
 
 - **Pull forms from Kobo.** Lists every form in your account (deployed, draft and archived) and downloads the compiled XForm along with all of its media files. You get the *latest saved version*, so you can test changes before you deploy them.
+- **Same page structure as KoboCollect / Enketo "pages".** One question per screen, `field-list` groups (and `field-list` repeats) on one screen, an "Add another …?" step after each repeat, and an end screen. **Next** won't move on until the page's required questions and constraints pass. Use **Back**, or **Jump to…** for any question. **View: one page** switches to Enketo's single scrolling page. The choice is remembered per form.
+- **Formatted text, as in Collect.** `**bold**`, `*italic*`, `# headings`, lists, `[links](https://…)` and line breaks, plus inline HTML such as `<span style="color:red">`, `<u>`, `<b>`, `<br>` and `<font color>`. This applies to labels, hints, choices and constraint messages. Answers shown through `${field}` references are always displayed as plain text, and unsafe HTML (scripts, event handlers, `javascript:` links) is shown as text rather than run.
 - **Fill forms offline** with live:
   - relevance (skip logic) for questions, groups and repeats
   - constraints with your custom messages, and required fields
@@ -83,7 +85,7 @@ This is a testing tool, not a full replacement for Enketo or KoboCollect:
 
 - For photo, audio and file questions, only the selected file's name is recorded.
 - Geopoint questions take typed coordinates. There's also a "Use my location" button.
-- Forms are shown on one scrolling page. `field-list` and `pages` styles aren't paginated.
+- Formatting follows Collect's rules. Enketo is slightly stricter about spaces inside `** … **`, so a few labels may look different there.
 - Entries can't be submitted to Kobo, on purpose. Export them as XML or CSV instead.
 - XLSForm spreadsheets aren't compiled locally. Upload them to Kobo first, or convert them with [pyxform](https://github.com/XLSForm/pyxform).
 
@@ -104,7 +106,8 @@ public/js/xml.js      tiny XML parser / serializer
 public/js/xpath.js    XPath 1.0 evaluator + ODK function library
 public/js/form.js     XForm parsing and form session (relevance, calculations, repeats, validation)
 public/js/external.js CSV / XML / GeoJSON media files → secondary instances
-public/js/render.js   renders a form session to the DOM
+public/js/render.js   renders a form session to the DOM (pages / one-page views)
+public/js/format.js   markdown + safe inline HTML for labels
 public/js/app.js      pages: forms list, settings, fill, submissions
 public/sample-form.xml  demo form (uses public/sample-media/)
 ```

@@ -375,22 +375,31 @@ export class FormSession {
   }
 
   itextText(id, node, form = 'default') {
-    const forms = this.itextForms(id);
-    if (!forms) return '';
-    const parts = forms[form] || (form === 'default' ? forms.long || forms.short : null);
-    return parts ? this.renderParts(parts, node) : '';
+    return joinSegments(this.itextSegments(id, node, form));
   }
 
-  // Render label parts into plain text. Outputs are evaluated against `node`.
-  renderParts(parts, node, form = 'default') {
-    if (!parts) return '';
-    let s = '';
-    for (const p of parts) {
-      if (p.text != null) s += p.text;
-      else if (p.itext != null) s += this.itextText(p.itext, node, form);
-      else if (p.output != null) s += toStr(this.safeEval(p.output, node, '', 'output'));
+  itextSegments(id, node, form = 'default') {
+    const forms = this.itextForms(id);
+    if (!forms) return [];
+    const parts = forms[form] || (form === 'default' ? forms.long || forms.short : null);
+    return parts ? this.renderSegments(parts, node) : [];
+  }
+
+  // Label parts → [{ text }] (label text, may contain markdown/HTML) and [{ value }]
+  // (evaluated <output>s, always shown as plain text). Outputs are evaluated against `node`.
+  renderSegments(parts, node, form = 'default') {
+    const out = [];
+    for (const p of parts || []) {
+      if (p.text != null) out.push({ text: p.text });
+      else if (p.itext != null) out.push(...this.itextSegments(p.itext, node, form));
+      else if (p.output != null) out.push({ value: toStr(this.safeEval(p.output, node, '', 'output')) });
     }
-    return s;
+    return out;
+  }
+
+  // Render label parts into plain text (markup left as written).
+  renderParts(parts, node, form = 'default') {
+    return joinSegments(this.renderSegments(parts, node, form));
   }
 
   // Media for a label (image/audio/video file names), if the label uses itext.
@@ -870,6 +879,10 @@ export class FormSession {
     };
     copy(data, this.root);
   }
+}
+
+function joinSegments(segs) {
+  return segs.map((x) => x.text ?? x.value).join('');
 }
 
 function blank(el) {

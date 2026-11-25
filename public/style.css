@@ -97,7 +97,8 @@ td.actions { text-align: right; white-space: nowrap; }
 /* Fill view ------------------------------------------------------------------ */
 .fill { display: grid; grid-template-columns: minmax(0, 1fr); height: 100%; }
 .fill.with-debug { grid-template-columns: minmax(0, 1fr) 420px; }
-.fill-main { overflow: auto; }
+.fill-main { overflow: auto; display: flex; flex-direction: column; }
+.fill-main > .form-body { flex: 1 0 auto; width: 100%; }
 .fill-toolbar {
   position: sticky; top: 0; z-index: 2; background: var(--panel); border-bottom: 1px solid var(--border);
   padding: 10px 20px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
@@ -174,3 +175,39 @@ legend { padding: 0 6px; }
   .fill.with-debug { grid-template-columns: 1fr; }
   .debug { border-left: none; border-top: 1px solid var(--border); }
 }
+
+/* Pages mode (Collect / Enketo "pages") --------------------------------------- */
+.paged-only { display: none; }
+.paged .paged-only { display: block; }
+.paged .page-unit:not(.current-page) { display: none; }
+.paged fieldset.group:not(.current-page):not(:has(.current-page)),
+.paged .repeat:not(:has(.current-page)),
+.paged .repeat-instance:not(.current-page):not(:has(.current-page)) { display: none; }
+.paged .repeat-instance { border-style: solid; }
+.paged .q.current-page, .paged fieldset.current-page { min-height: 120px; }
+.add-repeat { margin-bottom: 12px; }
+.paged .add-repeat.current-page { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px; }
+.add-repeat-question { font-weight: 600; margin-bottom: 10px; }
+.add-repeat-skip { margin-top: 10px; font-size: 13px; }
+.end-screen-title { display: none; }
+.paged .end-screen-title { display: block; font-weight: 600; margin-bottom: 4px; }
+.paged .form-actions.current-page { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px; margin-top: 0; }
+
+.pager {
+  position: sticky; bottom: 0; z-index: 2; background: var(--panel); border-top: 1px solid var(--border);
+  padding: 10px 20px; display: flex; gap: 10px; align-items: center; justify-content: center;
+}
+.pager .progress { color: var(--muted); font-size: 13px; min-width: 110px; text-align: center; }
+.pager select { width: auto; max-width: 320px; font-size: 13px; }
+.pager button { min-width: 96px; }
+
+/* Formatted label content (markdown / HTML) ----------------------------------- */
+.label-text h1, .label-text h2, .label-text h3, .hint h1, .hint h2, .hint h3, .group-label h1, .group-label h2, .group-label h3 { margin: .2em 0; line-height: 1.25; }
+.label-text h1, .group-label h1 { font-size: 1.5em; }
+.label-text h2, .group-label h2 { font-size: 1.3em; }
+.label-text h3, .group-label h3 { font-size: 1.15em; }
+.label-text h4, .label-text h5, .label-text h6 { font-size: 1em; margin: .2em 0; }
+.label-text ul, .label-text ol, .hint ul, .hint ol { margin: .3em 0; padding-left: 1.4em; }
+.label-text p, .hint p { margin: .3em 0; }
+.q-label { white-space: normal; }
+.label-text, .hint, .choice-label { white-space: normal; }

@@ -65,6 +65,7 @@
         <data id="sample_household" version="2026112501">
           <start/>
           <end/>
+          <intro_note/>
           <consent/>
           <stop/>
           <hh>
@@ -91,6 +92,13 @@
             <m_name/>
             <m_age/>
           </members>
+          <contact>
+            <phone/>
+            <email/>
+          </contact>
+          <visits jr:template="">
+            <place/>
+          </visits>
           <total/>
           <oldest/>
           <summary/>
@@ -115,7 +123,13 @@
       </instance>
       <bind jr:preload="timestamp" jr:preloadParams="start" nodeset="/data/start" type="dateTime"/>
       <bind jr:preload="timestamp" jr:preloadParams="end" nodeset="/data/end" type="dateTime"/>
+      <bind nodeset="/data/intro_note" readonly="true()" type="string"/>
       <bind nodeset="/data/consent" required="true()" type="string"/>
+      <bind nodeset="/data/contact" relevant=" /data/consent  = 'yes'"/>
+      <bind nodeset="/data/contact/phone" required="true()" type="string" constraint="regex(., '^[0-9+ ]{7,20}$')" jr:constraintMsg="Enter a phone number, e.g. **+234 803 000 0000**"/>
+      <bind nodeset="/data/contact/email" type="string"/>
+      <bind nodeset="/data/visits" relevant=" /data/consent  = 'yes'"/>
+      <bind nodeset="/data/visits/place" required="true()" type="string"/>
       <bind nodeset="/data/stop" readonly="true()" relevant=" /data/consent  = 'no'" type="string"/>
       <bind nodeset="/data/hh" relevant=" /data/consent  = 'yes'"/>
       <bind nodeset="/data/hh/name" required="true()" type="string"/>
@@ -142,6 +156,12 @@
     </model>
   </h:head>
   <h:body>
+    <input ref="/data/intro_note">
+      <label># Sample household survey
+This form shows **bold**, *italic*, &lt;u&gt;underlined&lt;/u&gt; and &lt;span style="color:red"&gt;**red**&lt;/span&gt; text, a [link](https://xlsform.org), and a list:
+* one question per screen
+* field-list groups on one screen</label>
+    </input>
     <select1 ref="/data/consent">
       <label ref="jr:itext('/data/consent:label')"/>
       <item><label ref="jr:itext('/data/consent/yes:label')"/><value>yes</value></item>
@@ -215,6 +235,23 @@
         </input>
         <input ref="/data/members/m_age">
           <label ref="jr:itext('/data/members/m_age:label')"/>
+        </input>
+      </repeat>
+    </group>
+    <group appearance="field-list" ref="/data/contact">
+      <label>Contact details (field-list: one screen)</label>
+      <input ref="/data/contact/phone">
+        <label>Phone number for **<output value=" /data/hh/name "/>**</label>
+      </input>
+      <input ref="/data/contact/email">
+        <label>Email *(optional)*</label>
+      </input>
+    </group>
+    <group ref="/data/visits">
+      <label>Place visited</label>
+      <repeat nodeset="/data/visits">
+        <input ref="/data/visits/place">
+          <label>Where did you go?</label>
         </input>
       </repeat>
     </group>

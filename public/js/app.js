@@ -358,12 +358,20 @@ async function fillPage(formId, subName) {
     document.body.classList.toggle('hide-names', prefs.hideNames);
   } }, 'Field names');
 
+  // Pages (one question / field-list group per screen, like Collect and Enketo's pages theme)
+  // or the whole form on one page (Enketo's default).
+  const layoutOf = () => prefs.layout?.[formId] || 'pages';
+  const layoutBtn = h('button', { class: 'secondary small', title: 'Switch between one question/field-list per screen and the whole form on one page', onclick: () => {
+    prefs.layout = { ...(prefs.layout || {}), [formId]: layoutOf() === 'pages' ? 'single' : 'pages' };
+    localStorage.setItem('fillPrefs', JSON.stringify(prefs));
+    applyLayout();
+  } });
   const toolbar = h('div', { class: 'fill-toolbar' },
     h('button', { class: 'link', onclick: () => (location.hash = '#/') }, '← Forms'),
     h('h1', {}, form.title),
     existing ? h('span', { class: 'badge grey' }, `Editing entry from ${fmtDate(existing.savedAt)}`) : null,
     h('span', { class: 'spacer' }),
-    langSel, namesBtn, debugBtn);
+    langSel, layoutBtn, namesBtn, debugBtn);
 
   const warnings = [...form.warnings];
   if (meta.source === 'kobo' && meta.koboVersion && meta.deployedVersion && meta.koboVersion !== meta.deployedVersion) {
@@ -416,6 +424,8 @@ async function fillPage(formId, subName) {
   };
 
   const actions = h('div', { class: 'form-actions' },
+    h('div', { class: 'end-screen-title', style: 'flex-basis:100%' }, `You are at the end of “${form.title}”.`),
+    h('div', { class: 'paged-only muted', style: 'flex-basis:100%;margin-bottom:6px' }, 'Save the entry, or go Back to review your answers.'),
     h('button', { onclick: (e) => busy(e.target, () => save('complete')) }, existing ? 'Save changes' : 'Save entry'),
     h('button', { class: 'secondary', onclick: (e) => busy(e.target, () => save('draft')) }, 'Save as draft'),
     h('button', { class: 'secondary', onclick: (e) => busy(e.target, async () => {
@@ -432,8 +442,34 @@ async function fillPage(formId, subName) {
     } }, 'Start over'));
 
   const formEl = h('div');
-  body.append(...[warnBox, formEl, actions].filter(Boolean));
-  main.append(toolbar, body);
+  body.append(...[warnBox, formEl].filter(Boolean));
+
+  // Pager (pages mode)
+  const backBtn = h('button', { class: 'secondary', onclick: () => renderer.prev() }, '‹ Back');
+  const nextBtn = h('button', { onclick: () => {
+    const errs = renderer.next();
+    if (errs && errs.length) toast(errs.length === 1 ? errs[0].message.replace(/<[^>]+>/g, '') : `${errs.length} questions on this page need attention`, { error: true });
+  } }, 'Next ›');
+  const progress = h('span', { class: 'progress' });
+  const jump = h('select', { title: 'Jump to a question', onfocus: () => fillJump(), onchange: (e) => { renderer.goToIndex(+e.target.value); } });
+  const fillJump = () => {
+    const cur = renderer.visibleUnits().indexOf(renderer.currentUnit());
+    jump.replaceChildren(...renderer.pageList().map((p) => h('option', { value: p.index, selected: p.index === cur }, `${p.index + 1}. ${p.label}`)));
+  };
+  const pager = h('div', { class: 'pager' }, backBtn, progress, jump, nextBtn);
+  const onPage = ({ index, total, atStart, atEnd }) => {
+    backBtn.disabled = atStart;
+    nextBtn.disabled = atEnd;
+    progress.textContent = total ? `${index + 1} / ${total}` : '';
+    jump.replaceChildren(h('option', {}, 'Jump to…'));
+  };
+  const applyLayout = () => {
+    const paged = layoutOf() === 'pages';
+    layoutBtn.textContent = paged ? 'View: pages' : 'View: one page';
+    pager.hidden = !paged;
+    renderer.setPaged(paged);
+  };
+  main.append(toolbar, body, pager);
   app.replaceChildren(layout);
 
   // Debug panel
@@ -476,6 +512,9 @@ async function fillPage(formId, subName) {
 
   const renderer = new FormRenderer(session, formEl, {
     mediaUrl,
+    endScreen: actions,
+    paged: layoutOf() === 'pages',
+    onPage,
     onChange: () => {
       drawDebug();
     },
@@ -487,6 +526,7 @@ async function fillPage(formId, subName) {
     if (e.target.closest('button')) dirty = true;
   });
   leaveGuard = () => dirty;
+  applyLayout();
   drawDebug();
 }
 

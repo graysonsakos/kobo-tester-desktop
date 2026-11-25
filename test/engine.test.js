@@ -151,7 +151,10 @@ test('form session: relevance, labels, choice filters, repeats, validation', () 
   s.setValue(at('/data/hh/visit_date'), '2026-11-01');
 
   const errors = s.validateAll().map((e) => e.path);
-  assert.deepEqual(errors, ['/data/hh/lga', '/data/members/m_name']);
+  assert.deepEqual(errors, ['/data/hh/lga', '/data/members/m_name', '/data/contact/phone']);
+  s.setValue(at('/data/contact/phone'), '12');
+  assert.equal(s.validate(at('/data/contact/phone')), 'Enter a phone number, e.g. **+234 803 000 0000**');
+  s.setValue(at('/data/contact/phone'), '+234 803 000 0000');
 
   s.setValue(at('/data/hh/lga'), 'konduga');
   s.setValue(members[0].child('m_name'), 'Musa');
