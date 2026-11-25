@@ -68,7 +68,7 @@ If a file the form needs is missing, a yellow warning names it with an **Upload 
 
 ## Where things are stored
 
-Everything lives in `~/.kobo-tester/` (on Windows: `C:\Users\<you>\.kobo-tester\`):
+Everything is stored in `~/.kobo-tester/` (on Windows: `C:\Users\<you>\.kobo-tester\`):
 
 ```
 config.json          server URL + API token (readable by your user account only)
@@ -108,9 +108,7 @@ git tag v0.2.2 && git push origin v0.2.2
 
 The *Release* GitHub Action runs the tests, builds the zip and publishes it on the Releases page.
 ```
-
 Project layout:
-
 
 server.cjs            local HTTP server, Kobo API proxy, file storage
 launch.cjs            starts the server in the background (used by the installed shortcuts)
