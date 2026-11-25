@@ -86,7 +86,6 @@ This is a testing tool, not a full replacement for Enketo or KoboCollect:
 
 - For photo, audio and file questions, only the selected file's name is recorded.
 - Geopoint questions take typed coordinates. There's also a "Use my location" button.
-- Formatting follows Collect's rules. Enketo is slightly stricter about spaces inside `** … **`, so a few labels may look different there.
 - Entries can't be submitted to Kobo, on purpose. Export them as XML or CSV instead.
 - XLSForm spreadsheets aren't compiled locally. Upload them to Kobo first, or convert them with [pyxform](https://github.com/XLSForm/pyxform).
 - To add, support for saved testing scenarios so don't have to fill whole household roster to test later parts of form. 
