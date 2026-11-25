@@ -63,3 +63,54 @@ test('form session: missing external file reports a clear error, form still work
   assert.equal(at('/data/hh/facility_type').value, '');
   assert.ok([...s.exprErrors.values()].some((m) => m.includes('facilities')));
 });
+
+test('select_one_external: itemsets.csv list, choice filter, language labels', () => {
+  const form = new XForm(sampleXml);
+  assert.equal(form.usesItemsets, true);
+  const itemsets = csvToInstance(readFileSync(new URL('../public/sample-media/itemsets.csv', import.meta.url), 'utf8'));
+  const s = new FormSession(form, { externalData: { facilities: csvToInstance(facilitiesCsv) }, itemsets });
+  const at = (p) => s.nodesAt(p)[0];
+  const ctl = form.controlsByPath.get('/data/hh/village');
+  assert.equal(ctl.kind, 'select1');
+  s.setValue(at('/data/consent'), 'yes');
+  s.setValue(at('/data/hh/lga'), 'maiduguri');
+  assert.deepEqual(s.choices(ctl, at('/data/hh/village')).map((c) => [c.value, c.label]), [['bolori', 'Bolori ward'], ['gwange', 'Gwange ward']]);
+  s.language = 'Hausa (ha)';
+  assert.deepEqual(s.choices(ctl, at('/data/hh/village')).map((c) => c.label), ['Unguwar Bolori', 'Unguwar Gwange']);
+  assert.deepEqual(s.exprErrors ? [...s.exprErrors.values()] : [], []);
+});
+
+test('search(): contains over several columns, sortby, static choices, label format', () => {
+  const form = new XForm(sampleXml);
+  assert.deepEqual([...form.searchFiles], ['markets.csv']);
+  const markets = csvToInstance(readFileSync(new URL('../public/sample-media/markets.csv', import.meta.url), 'utf8'));
+  const s = new FormSession(form, { externalData: { markets, facilities: csvToInstance(facilitiesCsv) } });
+  const at = (p) => s.nodesAt(p)[0];
+  const ctl = form.controlsByPath.get('/data/hh/market');
+  const vals = () => s.choices(ctl, at('/data/hh/market')).map((c) => c.value);
+  // empty search value → all rows, ordered by sortby, then the static "Other"
+  assert.deepEqual(vals(), ['custom_market', 'mon_market', 'baga_fish', 'dam_central', '99']);
+  s.setValue(at('/data/hh/market_q'), 'damaturu'); // matches the town column, case-insensitive
+  assert.deepEqual(vals(), ['dam_central', '99']);
+  s.setValue(at('/data/hh/market_q'), 'FISH');
+  const [first] = s.choices(ctl, at('/data/hh/market'));
+  assert.deepEqual(first, { value: 'baga_fish', label: 'Baga Road Fish Market (town: Maiduguri)' });
+  assert.deepEqual(s.exprErrors ? [...s.exprErrors.values()] : [], []);
+});
+
+test('search(): matches, 6-argument filter, ${} refs, missing file', () => {
+  const xml = sampleXml.replace(
+    `search('markets', 'contains', 'name,town',  /data/hh/market_q )`,
+    `search('markets', 'startsWith', 'name', \${market_q}, 'town', 'Maiduguri')`
+  );
+  const form = new XForm(xml);
+  const markets = csvToInstance(readFileSync(new URL('../public/sample-media/markets.csv', import.meta.url), 'utf8'));
+  const s = new FormSession(form, { externalData: { markets } });
+  const at = (p) => s.nodesAt(p)[0];
+  const ctl = form.controlsByPath.get('/data/hh/market');
+  s.setValue(at('/data/hh/market_q'), 'm');
+  assert.deepEqual(s.choices(ctl, at('/data/hh/market')).map((c) => c.value), ['mon_market', '99']);
+  const none = new FormSession(form);
+  assert.deepEqual(none.choices(ctl, none.nodesAt('/data/hh/market')[0]).map((c) => c.value), []);
+  assert.ok([...none.exprErrors.values()].some((m) => m.includes('markets.csv')));
+});

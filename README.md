@@ -11,6 +11,8 @@ A small desktop app for **testing KoboToolbox forms on your computer**. Pull for
   - calculations, `${field}` references in labels, `jr:choice-name()`
   - `choice_filter` (cascading selects), including filters on external lists
   - **external files from the form's media**: `select_one_from_file` / `select_multiple_from_file` (CSV, XML, GeoJSON), `pulldata()` lookups and Kobo linked projects ("dynamic data attachments")
+  - `select_one_external` (choices from `itemsets.csv` / the `external_choices` sheet) and Collect's `search()` appearance
+  - a filter box on long choice lists and on `autocomplete` / `search` appearances
   - images, audio and video in question and choice labels
   - repeats, including `repeat_count`
   - multiple languages (switch with the language menu)
@@ -54,6 +56,8 @@ Data files are loaded the same way ODK Collect loads them:
 | `pulldata('facilities', 'type', 'name', ${facility})` | `facilities.csv` | looks up a column by key |
 | `instance('households')/root/item[...]`, linked project | `households.xml` | used as an XML instance |
 | `select_one_from_file wells.geojson` | `wells.geojson` | each feature is a choice; `geometry` and `properties` are columns |
+| `select_one_external village` + `external_choices` sheet | `itemsets.csv` | rows with `list_name` = `village`; `choice_filter` works on any column; labels from `label::<language>` or `label`. If Kobo has no `itemsets.csv` media file, the app builds one from the form's `external_choices` sheet. |
+| appearance `search('markets', 'contains', 'name,town', ${q})` | `markets.csv` | Collect's rules: `contains` / `matches` / `startsWith` / `endsWith` (case-insensitive) over one or more columns, optional 6th-argument exact filter, `sortby` column ordering. The choice row's *name* is the value column, its *label* lists the display column(s) (`name, town` shows "Monday Market (town: Maiduguri)"), its *image* names an image column, and choices with numeric names stay as fixed choices (e.g. `99` Other). |
 
 If a file the form needs is missing, a yellow warning names it with an **Upload it** button. You can also use **Data panel → + Add or replace a media file** to try different lookup data or to supply files for an imported XForm. Files you add by hand are kept when you refresh from Kobo, unless Kobo has a file with the same name.
 
@@ -77,7 +81,6 @@ The server listens on `127.0.0.1` only and refuses API calls from other websites
 
 This is a testing tool, not a full replacement for Enketo or KoboCollect:
 
-- The old `search()` appearance (`select_one_external` / `itemsets.csv`) isn't supported. Use `select_one_from_file` instead.
 - For photo, audio and file questions, only the selected file's name is recorded.
 - Geopoint questions take typed coordinates. There's also a "Use my location" button.
 - Forms are shown on one scrolling page. `field-list` and `pages` styles aren't paginated.

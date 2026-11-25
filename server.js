@@ -266,6 +266,35 @@ function csvEscape(v) {
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
+// Kobo stores sheets as rows of objects; translated columns hold arrays aligned with content.translations.
+function externalChoicesCsv(content) {
+  const translations = content.translations || [null];
+  const translated = new Set(content.translated || []);
+  const cols = ['list_name', 'name'];
+  const addCol = (c) => !cols.includes(c) && cols.push(c);
+  for (const row of content.external_choices) {
+    for (const k of Object.keys(row)) {
+      if (k.startsWith('$')) continue;
+      if (translated.has(k) || Array.isArray(row[k])) translations.forEach((t) => addCol(t ? `${k}::${t}` : k));
+      else addCol(k);
+    }
+  }
+  const lines = [cols.join(',')];
+  for (const row of content.external_choices) {
+    lines.push(
+      cols
+        .map((c) => {
+          const [base, tr] = c.split('::');
+          let v = row[c] ?? row[base];
+          if (Array.isArray(v)) v = v[tr ? translations.indexOf(tr) : 0];
+          return csvEscape(v == null ? '' : String(v));
+        })
+        .join(',')
+    );
+  }
+  return lines.join('\n') + '\n';
+}
+
 function toCSV(subs) {
   const cols = ['_saved_at', '_status'];
   for (const s of subs) for (const k of Object.keys(s.data || {})) if (!cols.includes(k)) cols.push(k);
@@ -405,6 +434,10 @@ route('POST', '/api/kobo/forms/:uid/download', async (req, { uid }) => {
   // `.xml` renders the asset's latest version as an XForm (including undeployed drafts).
   const xml = await (await kobo(cfg, `/api/v2/assets/${uid}.xml`, { accept: 'application/xml,text/xml,*/*' })).text();
   const { mediaErrors } = await downloadKoboMedia(cfg, uid);
+  // select_one_external needs itemsets.csv; build it from the form's external_choices sheet if Kobo has no such file.
+  if (asset.content?.external_choices?.length && !existsSync(path.join(mediaDir(uid), 'itemsets.csv'))) {
+    await writeMedia(uid, 'itemsets.csv', externalChoicesCsv(asset.content), 'kobo-generated');
+  }
   return saveForm(uid, xml, {
     mediaErrors,
     source: 'kobo',

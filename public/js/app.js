@@ -317,13 +317,16 @@ async function fillPage(formId, subName) {
     const base = file.replace(/\.[^.]+$/, '');
     if (!(base in externalData)) externalData[base] = root.clone();
   }
+  const needed = [...form.searchFiles];
+  if (form.usesItemsets) needed.push('itemsets.csv');
+  for (const file of needed) if (!mediaNames.has(file) && !missingFiles.includes(file)) missingFiles.push(file);
   for (const m of xml.matchAll(/pulldata\s*\(\s*['"]([^'"]+)['"]/g)) {
     const file = m[1].endsWith('.csv') ? m[1] : `${m[1]}.csv`;
     if (!mediaNames.has(file) && !missingFiles.includes(file)) missingFiles.push(file);
   }
 
   const prefs = JSON.parse(localStorage.getItem('fillPrefs') || '{}');
-  const session = new FormSession(form, { language: prefs.lang?.[formId], username: config.username, existingXml: existing?.xml, externalData });
+  const session = new FormSession(form, { language: prefs.lang?.[formId], username: config.username, existingXml: existing?.xml, externalData, itemsets: parsed['itemsets.csv'] || null });
   let dirty = false;
 
   const body = h('div', { class: 'form-body' });

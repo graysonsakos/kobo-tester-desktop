@@ -129,7 +129,8 @@ td.actions { text-align: right; white-space: nowrap; }
 .q-meta { margin-top: 8px; font-size: 11px; color: var(--muted); opacity: .8; }
 body.hide-names .q-meta { display: none; }
 
-.choices { display: flex; flex-direction: column; gap: 4px; }
+.choice-filter { margin-bottom: 8px; }
+.choices { display: flex; max-height: 420px; overflow: auto; flex-direction: column; gap: 4px; }
 .choices.horizontal { flex-direction: row; flex-wrap: wrap; gap: 4px 18px; }
 .choice { display: flex; gap: 8px; align-items: center; cursor: pointer; padding: 3px 0; }
 .choice input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }

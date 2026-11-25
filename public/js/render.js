@@ -41,7 +41,7 @@ export class FormRenderer {
     this.container.replaceChildren(...this.renderControls(this.session.form.controls, this.session.root));
     this.update();
     if (activeNode && this.questionEls.has(activeNode)) {
-      const input = this.questionEls.get(activeNode).querySelector('input,select,textarea');
+      const input = this.questionEls.get(activeNode).querySelector('input:not(.choice-filter),select,textarea');
       if (input) {
         input.focus({ preventScroll: true });
         try {
@@ -248,7 +248,7 @@ export class FormRenderer {
         if (key === lastKey) return;
         lastKey = key;
         const selected = node.value.split(/\s+/).filter(Boolean);
-        if (!multi && /minimal|autocomplete|search/.test(app)) {
+        if (!multi && /\bminimal\b/.test(app)) {
           const sel = h('select', { id, disabled: readonly(), onchange: (e) => set(e.target.value) }, h('option', { value: '' }, '—'));
           for (const ch of choices) sel.append(h('option', { value: ch.value, selected: selected.includes(ch.value) }, ch.label));
           box.replaceChildren(sel);
@@ -276,9 +276,17 @@ export class FormRenderer {
           choices.length === 0 ? h('div', { class: 'muted' }, c.itemset ? 'No choices (check the choice filter / earlier answers)' : 'No choices') : null,
         ];
         box.replaceChildren(...children.filter(Boolean));
+        // Filter box for long lists (e.g. from CSV files) and autocomplete / search appearances.
+        filter.hidden = !(choices.length > 15 || /\bautocomplete\b|\bsearch\b(?!\s*\()/.test(app));
+        applyFilter();
+      };
+      const filter = h('input', { type: 'search', class: 'choice-filter', placeholder: 'Type to filter choices…', hidden: true, oninput: () => applyFilter() });
+      const applyFilter = () => {
+        const q = filter.value.trim().toLowerCase();
+        for (const lab of box.querySelectorAll('label.choice')) lab.hidden = !!q && !lab.textContent.toLowerCase().includes(q);
       };
       this.updaters.push(draw);
-      return box;
+      return h('div', {}, filter, box);
     }
 
     if (c.kind === 'trigger') {
@@ -409,7 +417,7 @@ export class FormRenderer {
     if (first) {
       const el = this.questionEls.get(first.node);
       el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      el.querySelector('input,select,textarea')?.focus({ preventScroll: true });
+      el.querySelector('input:not(.choice-filter),select,textarea')?.focus({ preventScroll: true });
     }
   }
 

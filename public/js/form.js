@@ -6,7 +6,7 @@
 //   session.validateAll(); session.toXML();
 
 import { parseXML, stripWhitespace, serialize, Element } from './xml.js';
-import { evalExpr, compile, toStr, toBool, toNum, formatDate, formatDateTime, parseDate } from './xpath.js';
+import { evalExpr, evaluate, compile, toStr, toBool, toNum, formatDate, formatDateTime, parseDate } from './xpath.js';
 import { fileNameFromSrc } from './external.js';
 
 // ---------------------------------------------------------------------------
@@ -155,6 +155,8 @@ export class XForm {
     // Body
     this.repeatPaths = new Set();
     this.controlsByPath = new Map();
+    this.searchFiles = new Set();
+    this.usesItemsets = false;
     this.controls = body ? this.parseControls(body) : [];
   }
 
@@ -201,6 +203,20 @@ export class XForm {
             labelRef: is.child('label')?.attr('ref') || 'label',
           };
         }
+        // select_one_external: pyxform emits <input query="instance('list')/root/item[...]">,
+        // with the choices in the form's itemsets.csv media file.
+        if (kind === 'input' && el.attr('query')) {
+          ctl.kind = 'select1';
+          ctl.external = { query: el.attr('query'), list: /instance\(\s*['"]([^'"]+)['"]\s*\)/.exec(el.attr('query'))?.[1] || '' };
+          this.usesItemsets = true;
+        }
+        // search('file', ...) appearance (Collect): choices come from a CSV in the form media.
+        const search = /search\s*\(.*\)/.exec(ctl.appearance)?.[0];
+        if (search && (kind === 'select1' || kind === 'select')) {
+          ctl.search = search;
+          const file = /^search\s*\(\s*['"]([^'"]+)['"]/.exec(search)?.[1];
+          if (file) this.searchFiles.add(file.replace(/\.csv$/i, '') + '.csv');
+        }
         if (ref) this.controlsByPath.set(ref, ctl);
         out.push(ctl);
       }
@@ -234,7 +250,8 @@ export class XForm {
 
 export class FormSession {
   // externalData: { instanceIdOrFileBaseName: rootElement } built from media files (external.js).
-  constructor(form, { now, deviceId = 'kobo-tester-desktop', username = '', language, existingXml, externalData = {} } = {}) {
+  // itemsets: root element of itemsets.csv (select_one_external), if available.
+  constructor(form, { now, deviceId = 'kobo-tester-desktop', username = '', language, existingXml, externalData = {}, itemsets = null } = {}) {
     this.form = form;
     this.now = now || (() => new Date());
     this.deviceId = deviceId;
@@ -245,6 +262,16 @@ export class FormSession {
     // Secondary instances get their own document wrappers (shared, read-only).
     this.instances = {};
     for (const [id, el] of Object.entries(externalData)) this.instances[id] = wrapDocument(el);
+    // select_one_external lists: one instance per list_name from itemsets.csv.
+    this.externalLists = {};
+    if (itemsets) {
+      for (const row of itemsets.elements) {
+        const list = row.child('list_name')?.value;
+        if (!list) continue;
+        if (!this.externalLists[list]) this.externalLists[list] = wrapDocument(new Element('root'));
+        this.externalLists[list].elements[0].appendChild(row.clone());
+      }
+    }
     for (const [id, el] of Object.entries(form.secondaryInstances)) this.instances[id] = wrapDocument(el.clone());
 
     // Primary instance + repeat templates
@@ -378,6 +405,8 @@ export class FormSession {
   // ---- choices ------------------------------------------------------------
 
   choices(control, node) {
+    if (control.external) return this.externalChoices(control, node);
+    if (control.search) return this.searchChoices(control, node);
     if (!control.itemset) {
       return control.items.map((it) => ({ value: it.value, label: this.renderParts(it.label, node) || it.value, media: this.labelMedia(it.label) }));
     }
@@ -394,6 +423,113 @@ export class FormSession {
       out.push({ value, label: label || value });
     }
     return out;
+  }
+
+  // select_one_external: evaluate the query against the list from itemsets.csv.
+  externalChoices(control, node) {
+    const { query, list } = control.external;
+    if (!this.externalLists[list]) {
+      this.reportExprError(new Error(`list "${list}" not found in itemsets.csv`), query, node, 'select_one_external');
+      return [];
+    }
+    let items = [];
+    try {
+      items = evalExpr(query, { ...this.ctx(node), instances: { ...this.instances, [list]: this.externalLists[list] } });
+    } catch (e) {
+      this.reportExprError(e, query, node, 'select_one_external');
+    }
+    if (!Array.isArray(items)) return [];
+    const field = (item, name) => item.elements.find((e) => e.name === name)?.value;
+    return items.map((item) => {
+      const value = field(item, 'name') ?? '';
+      const label =
+        field(item, `label::${this.language}`) ||
+        field(item, 'label') ||
+        item.elements.find((e) => e.name.startsWith('label::') && e.value)?.value ||
+        value;
+      return { value, label };
+    });
+  }
+
+  // Collect's search() appearance:
+  //   search('file')                                   all rows
+  //   search('file', 'contains'|'matches'|'startsWith'|'endsWith', 'col1,col2', value)
+  //   search('file', type, cols, value, 'filter_col', filter_value)
+  // Each inline choice is a template: its value names the CSV value column, its label lists
+  // the display column(s), and its image (if any) names an image column. Choices whose value
+  // is an integer are kept as static choices.
+  searchChoices(control, node) {
+    const expr = this.expandRefs(control.search);
+    let args;
+    try {
+      const ast = compile(expr);
+      if (ast.t !== 'fn') throw new Error('not a search() call');
+      args = ast.args.map((a) => toStr(evaluate(a, this.ctx(node))));
+    } catch (e) {
+      this.reportExprError(e, expr, node, 'search()');
+      return [];
+    }
+    if (![1, 4, 6].includes(args.length)) {
+      this.reportExprError(new Error('search() takes 1, 4 or 6 arguments'), expr, node, 'search()');
+      return [];
+    }
+    const file = args[0].replace(/\.csv$/i, '');
+    const inst = this.instances[file];
+    if (!inst) {
+      this.reportExprError(new Error(`no media file "${file}.csv"`), expr, node, 'search()');
+      return [];
+    }
+    const rows = (inst.elements[0]?.elements || []).map((it) => Object.fromEntries(it.elements.map((e) => [e.name, e.value])));
+    const type = (args[1] || 'contains').toLowerCase();
+    const splitCols = (str) => {
+      let parts = str.split(',').map((x) => x.trim()).filter(Boolean);
+      if (parts.length === 1 && str.trim().includes(' ')) parts = str.trim().split(/\s+/);
+      return parts;
+    };
+    const queried = args.length >= 4 && args[2].trim() ? splitCols(args[2]) : null;
+    const needle = (args[3] ?? '').toLowerCase();
+    const like = (v) => {
+      v = String(v ?? '').toLowerCase(); // SQLite LIKE is case-insensitive
+      if (type === 'matches') return v === needle;
+      if (type === 'startswith') return v.startsWith(needle);
+      if (type === 'endswith') return v.endsWith(needle);
+      return v.includes(needle);
+    };
+    let matched = rows.filter(
+      (r) => (!queried || queried.some((c) => like(r[c]))) && (args.length < 6 || (r[args[4].trim()] ?? '') === args[5])
+    );
+    if (rows.length && 'sortby' in rows[0]) matched = [...matched].sort((a, b) => Number(a.sortby) - Number(b.sortby));
+
+    const out = [];
+    for (const it of control.items) {
+      if (/^-?\d+$/.test(it.value.trim())) {
+        out.push({ value: it.value, label: this.renderParts(it.label, node) || it.value, media: this.labelMedia(it.label) });
+        continue;
+      }
+      const valueCol = it.value.trim();
+      const displayCols = splitCols(this.renderParts(it.label, node));
+      const imageCol = this.labelMedia(it.label).image;
+      const seen = new Set();
+      for (const r of matched) {
+        const value = r[valueCol] ?? '';
+        if (seen.has(value)) continue;
+        seen.add(value);
+        let label = displayCols.length ? r[displayCols[0]] ?? '' : '';
+        if (displayCols.length > 1) label += displayCols.slice(1).map((c) => ` (${c}: ${r[c] ?? ''})`).join('');
+        const choice = { value, label: label.trim() ? label : value };
+        if (imageCol && r[imageCol]) choice.media = { image: r[imageCol] };
+        out.push(choice);
+      }
+    }
+    return out;
+  }
+
+  // Replace ${name} references (not always expanded by pyxform inside appearances) with paths.
+  expandRefs(text) {
+    return text.replace(/\$\{([^}]+)\}/g, (m, name) => {
+      for (const path of this.form.binds.keys()) if (path.endsWith('/' + name.trim())) return ` ${path} `;
+      return m;
+    });
   }
 
   // Evaluate an itemset value/label ref; fall back to a plain child lookup for column

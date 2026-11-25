@@ -77,6 +77,9 @@
             <facility_type/>
             <facility_beds/>
             <facility_note/>
+            <village/>
+            <market_q/>
+            <market/>
             <visit_date/>
             <n_members/>
           </hh>
@@ -124,6 +127,9 @@
       <bind calculate="pulldata('facilities', 'type', 'name',  /data/hh/facility )" nodeset="/data/hh/facility_type" type="string"/>
       <bind calculate="pulldata('facilities', 'beds', 'name',  /data/hh/facility )" nodeset="/data/hh/facility_beds" type="string"/>
       <bind nodeset="/data/hh/facility_note" readonly="true()" relevant=" /data/hh/facility  != ''" type="string"/>
+      <bind nodeset="/data/hh/village" type="string"/>
+      <bind nodeset="/data/hh/market_q" type="string"/>
+      <bind nodeset="/data/hh/market" type="string"/>
       <bind constraint=". &lt;= today()" jr:constraintMsg="Date cannot be in the future" nodeset="/data/hh/visit_date" type="date"/>
       <bind nodeset="/data/hh/n_members" type="int" constraint=". &gt;= 0 and . &lt;= 20"/>
       <bind nodeset="/data/members" relevant=" /data/consent  = 'yes'"/>
@@ -183,6 +189,17 @@
       <input ref="/data/hh/facility_note">
         <label ref="jr:itext('/data/hh/facility_note:label')"/>
       </input>
+      <input query="instance('villages')/root/item[lga= current()/../lga ]" ref="/data/hh/village">
+        <label>Village (select_one_external)</label>
+      </input>
+      <input ref="/data/hh/market_q">
+        <label>Search for a market (name or town)</label>
+      </input>
+      <select1 appearance="search('markets', 'contains', 'name,town',  /data/hh/market_q )" ref="/data/hh/market">
+        <label>Market (search)</label>
+        <item><label>name, town</label><value>name_key</value></item>
+        <item><label>Other</label><value>99</value></item>
+      </select1>
       <input ref="/data/hh/visit_date">
         <label ref="jr:itext('/data/hh/visit_date:label')"/>
       </input>
