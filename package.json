@@ -1,6 +1,6 @@
 {
   "name": "kobo-tester-desktop",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Pull KoboToolbox forms and fill them in locally on your desktop for testing.",
   "type": "module",
   "main": "server.cjs",
