@@ -111,7 +111,7 @@ The *Release* GitHub Action runs the tests, builds the zip and publishes it on t
 
 Project layout:
 
-```
+
 server.cjs            local HTTP server, Kobo API proxy, file storage
 launch.cjs            starts the server in the background (used by the installed shortcuts)
 installer/            Windows per-user installer script
