@@ -109,7 +109,7 @@ npm run build:exe # dist/Kobo Tester.exe (single executable; run with Node 26+ o
 **Releasing:** bump `version` in `package.json`, commit, then tag and push:
 
 ```
-git tag v0.2.1 && git push origin v0.2.1
+git tag v0.2.2 && git push origin v0.2.2
 ```
 
 The *Release* GitHub Action runs the tests, builds the zip and publishes it on the Releases page.
