@@ -30,9 +30,14 @@ export class Element {
     this.children = [];         // Element | Text
     this.parent = parent;
   }
+  // Cached: element names never change and this is hot in XPath evaluation.
   get localName() {
-    const i = this.name.indexOf(':');
-    return i === -1 ? this.name : this.name.slice(i + 1);
+    if (this._local === undefined || this._localOf !== this.name) {
+      const i = this.name.indexOf(':');
+      this._local = i === -1 ? this.name : this.name.slice(i + 1);
+      this._localOf = this.name;
+    }
+    return this._local;
   }
   get elements() {
     return this.children.filter((c) => c.type === 'element');

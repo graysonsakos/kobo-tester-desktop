@@ -320,6 +320,7 @@ export class FormSession {
     return {
       node,
       current: node,
+      root: this.doc,
       instances: this.instances,
       now: this.now,
       choiceName: (value, path) => this.choiceName(value, path, node),
@@ -332,9 +333,19 @@ export class FormSession {
   pulldata(instanceId, column, keyColumn, key) {
     const inst = this.instances[instanceId] || this.instances[instanceId.replace(/\.csv$/i, '')];
     if (!inst) throw new Error(`pulldata: no media file "${instanceId}.csv"`);
-    const items = inst.elements[0]?.elements || [];
-    const hit = items.find((it) => it.child(keyColumn)?.value === key);
-    return hit?.child(column)?.value ?? '';
+    // Media instances are read-only, so index each (file, key column) once; first match wins, like Collect.
+    if (!this.pulldataIndex) this.pulldataIndex = new Map();
+    const indexKey = `${instanceId}\u0000${keyColumn}`;
+    let index = this.pulldataIndex.get(indexKey);
+    if (!index) {
+      index = new Map();
+      for (const it of inst.elements[0]?.elements || []) {
+        const k = it.child(keyColumn)?.value;
+        if (k !== undefined && !index.has(k)) index.set(k, it);
+      }
+      this.pulldataIndex.set(indexKey, index);
+    }
+    return index.get(key)?.child(column)?.value ?? '';
   }
 
   eval(expr, node) {
@@ -549,6 +560,7 @@ export class FormSession {
   }
 
   choiceName(value, path, contextNode) {
+    if (value.trim() === '') return '';
     const control = this.form.controlsByPath.get(normPath(path));
     if (!control) return value;
     const node = this.nodesAt(control.ref)[0] || contextNode;

@@ -468,9 +468,9 @@ function matchesTest(node, test, axis) {
     case 'name': {
       const wantType = axis === 'attribute' ? 'attr' : 'element';
       if (node.type !== wantType) return false;
-      if (test.name === '*') return true;
-      if (test.name.endsWith(':*')) return true;
-      return localOf(node.name) === localOf(test.name);
+      if (test.local === undefined) test.local = test.name === '*' || test.name.endsWith(':*') ? '*' : localOf(test.name);
+      if (test.local === '*') return true;
+      return (node.type === 'element' ? node.localName : localOf(node.name)) === test.local;
     }
   }
   return false;
@@ -514,6 +514,9 @@ function dedupe(nodes) {
 export function evaluate(ast, ctx) {
   ctx = { position: 1, size: 1, ...ctx };
   if (!ctx.current) ctx.current = ctx.node;
+  // Absolute paths ("/data/q") always refer to the primary instance, even inside a predicate
+  // on a secondary instance, e.g. instance('list')/root/item[filter = /data/q].
+  if (!ctx.root) ctx.root = topOf(ctx.current);
   return ev(ast, ctx);
 }
 
@@ -595,7 +598,7 @@ function evPath(ast, ctx) {
     }
     nodes = applyPredicates(v, ast.filterPreds || [], ctx);
   } else if (ast.abs) {
-    nodes = [topOf(ctx.node)];
+    nodes = [ctx.root];
   } else {
     nodes = [ctx.node];
   }
@@ -603,7 +606,8 @@ function evPath(ast, ctx) {
   // For absolute paths, XForms "contextualizes" repeat references: when an
   // absolute path walks through an ancestor of the context node, only that
   // ancestor (not all its repeat siblings) is used.
-  const ancestry = ast.abs && !ast.filter ? new Set(axisNodes('ancestor-or-self', ctx.node)) : null;
+  // Contextualize against the expression's original context (current()), not a predicate's item.
+  const ancestry = ast.abs && !ast.filter ? new Set(axisNodes('ancestor-or-self', ctx.current)) : null;
 
   ast.steps.forEach((step, stepIndex) => {
     const next = [];
@@ -758,7 +762,7 @@ function callFunction(ast, ctx) {
     case 'indexed-repeat': {
       const targetNames = simplePathNames(argAsts[0]);
       if (!targetNames) throw new Error('indexed-repeat: first argument must be an absolute path');
-      let base = topOf(ctx.node);
+      let base = ctx.root;
       let consumed = 0;
       for (let i = 1; i + 1 < argAsts.length; i += 2) {
         const rNames = simplePathNames(argAsts[i]);

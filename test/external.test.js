@@ -114,3 +114,22 @@ test('search(): matches, 6-argument filter, ${} refs, missing file', () => {
   assert.deepEqual(none.choices(ctl, none.nodesAt('/data/hh/market')[0]).map((c) => c.value), []);
   assert.ok([...none.exprErrors.values()].some((m) => m.includes('markets.csv')));
 });
+
+test('choice filter with an absolute path to the main instance (pyxform ${ref} style)', () => {
+  // Regression: absolute paths inside a predicate on instance('x') must resolve against
+  // the primary instance, not the secondary instance being filtered.
+  const xml = sampleXml.replace(
+    `instance('facilities')/root/item[lga= current()/../lga ]`,
+    `instance('facilities')/root/item[lga= /data/hh/lga ]`
+  ).replace(
+    `instance('lgas')/root/item[state= current()/../state ]`,
+    `instance('lgas')/root/item[state=  /data/hh/state ]`
+  );
+  const form = new XForm(xml);
+  const s = new FormSession(form, { externalData: { facilities: csvToInstance(facilitiesCsv) } });
+  const at = (p) => s.nodesAt(p)[0];
+  s.setValue(at('/data/hh/state'), 'borno');
+  assert.deepEqual(s.choices(form.controlsByPath.get('/data/hh/lga'), at('/data/hh/lga')).map((c) => c.value), ['maiduguri', 'konduga']);
+  s.setValue(at('/data/hh/lga'), 'maiduguri');
+  assert.deepEqual(s.choices(form.controlsByPath.get('/data/hh/facility'), at('/data/hh/facility')).map((c) => c.value), ['umth', 'gwange_phc']);
+});
