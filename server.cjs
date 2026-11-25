@@ -35,6 +35,8 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 const DATA_DIR = process.env.KOBO_TESTER_HOME || path.join(os.homedir(), '.kobo-tester');
 const FORMS_DIR = path.join(DATA_DIR, 'forms');
 const SUBS_DIR = path.join(DATA_DIR, 'submissions');
+// Test scenarios are kept apart from forms, so they survive deleting / re-importing a form.
+const SCEN_DIR = path.join(DATA_DIR, 'scenarios');
 const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
 
 const args = process.argv.slice(2);
@@ -45,7 +47,7 @@ const PORT = Number(argValue('--port') || process.env.PORT || 8737);
 const BACKGROUND = !!sea || args.includes('--background');
 const EXIT_WHEN_CLOSED = ((BACKGROUND && !NO_OPEN) || args.includes('--exit-when-closed')) && !args.includes('--keep-running');
 
-for (const d of [DATA_DIR, FORMS_DIR, SUBS_DIR]) mkdirSync(d, { recursive: true });
+for (const d of [DATA_DIR, FORMS_DIR, SUBS_DIR, SCEN_DIR]) mkdirSync(d, { recursive: true });
 
 // Without a console window, also log to a file.
 const LOG_FILE = path.join(DATA_DIR, 'kobo-tester.log');
@@ -596,6 +598,68 @@ route('POST', '/api/forms/:id/submissions', async (req, { id }) => {
   await fs.writeFile(path.join(dir, `${name}.xml`), body.xml);
   await fs.writeFile(path.join(dir, `${name}.json`), JSON.stringify(rec, null, 2));
   return { name, ...rec };
+});
+
+// ---- test scenarios ----------------------------------------------------------
+
+const SCENARIO_FIELDS = ['formId', 'formTitle', 'formVersion', 'name', 'description', 'sections', 'answers', 'repeats', 'xml'];
+
+function cleanScenario(body) {
+  const out = {};
+  for (const k of SCENARIO_FIELDS) if (body[k] !== undefined) out[k] = body[k];
+  if (out.name !== undefined) out.name = String(out.name).trim().slice(0, 200);
+  if (out.description !== undefined) out.description = String(out.description).slice(0, 4000);
+  if (out.xml !== undefined && (typeof out.xml !== 'string' || !out.xml.trim().startsWith('<'))) throw new HttpError(400, 'Scenario xml is missing or invalid');
+  return out;
+}
+
+async function readScenario(id) {
+  try {
+    return JSON.parse(await fs.readFile(path.join(SCEN_DIR, `${assertSafe(id)}.json`), 'utf8'));
+  } catch (e) {
+    if (e instanceof HttpError) throw e;
+    throw new HttpError(404, 'Scenario not found');
+  }
+}
+
+route('GET', '/api/scenarios', async () => {
+  const out = [];
+  for (const f of await fs.readdir(SCEN_DIR).catch(() => [])) {
+    if (!f.endsWith('.json')) continue;
+    try {
+      const { xml, ...meta } = JSON.parse(await fs.readFile(path.join(SCEN_DIR, f), 'utf8'));
+      out.push(meta);
+    } catch {
+      /* skip unreadable files */
+    }
+  }
+  out.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+  return out;
+});
+
+route('GET', '/api/scenarios/:sid', async (req, { sid }) => readScenario(sid));
+
+route('POST', '/api/scenarios', async (req) => {
+  const body = cleanScenario(await readJSON(req));
+  if (!body.name) throw new HttpError(400, 'Give the scenario a name');
+  if (!body.xml) throw new HttpError(400, 'Scenario xml is missing');
+  const now = new Date().toISOString();
+  const id = `sc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  const rec = { id, createdAt: now, updatedAt: now, ...body };
+  await fs.writeFile(path.join(SCEN_DIR, `${id}.json`), JSON.stringify(rec, null, 2));
+  return rec;
+});
+
+route('PUT', '/api/scenarios/:sid', async (req, { sid }) => {
+  const rec = { ...(await readScenario(sid)), ...cleanScenario(await readJSON(req)), updatedAt: new Date().toISOString() };
+  if (!rec.name) throw new HttpError(400, 'Give the scenario a name');
+  await fs.writeFile(path.join(SCEN_DIR, `${sid}.json`), JSON.stringify(rec, null, 2));
+  return rec;
+});
+
+route('DELETE', '/api/scenarios/:sid', async (req, { sid }) => {
+  await fs.rm(path.join(SCEN_DIR, `${assertSafe(sid)}.json`), { force: true });
+  return { ok: true };
 });
 
 route('GET', '/api/forms/:id/submissions/:name', async (req, { id, name }) => {

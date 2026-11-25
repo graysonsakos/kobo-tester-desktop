@@ -199,6 +199,21 @@ export class FormRenderer {
     if (u) this.showUnit(u, { focus: false });
   }
 
+  // Where to continue after loading a test scenario: the first open (visible, editable,
+  // unanswered) question after the last loaded answer; otherwise the first open one.
+  resumePoint(loaded = []) {
+    const set = new Set(loaded);
+    const entries = [...this.questionEls]
+      .filter(([n, el]) => n.parent && el.isConnected && !el.hidden && !el.closest('[hidden]'))
+      .sort((a, b) => (a[1].compareDocumentPosition(b[1]) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
+    let last = -1;
+    entries.forEach(([n], i) => {
+      if (set.has(n)) last = i;
+    });
+    const open = ([n]) => n.value === '' && !this.session.isReadonly(n);
+    return entries.slice(last + 1).find(open)?.[0] || entries.slice(0, last + 1).find(open)?.[0] || null;
+  }
+
   // Labels for a "jump to" menu: [{ index, label }]
   pageList() {
     return this.visibleUnits().map((u, index) => {

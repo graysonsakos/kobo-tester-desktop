@@ -19,6 +19,7 @@ Good for very large forms that run up against limits of KoboToolBox's Enketo onl
   - repeats, including `repeat_count`
   - multiple languages (switch with the language menu)
 - **Data panel.** Shows the live instance XML, every validation problem (click one to jump to it), any expression the engine couldn't evaluate, and the form's media files.
+- **Test scenarios.** Save a set of answers, for example a household roster of 6 (2 adults, 4 children), and load it into a new entry whenever you need it, including after the form is updated. You go straight to the part of the form you're testing. See [Test scenarios](#test-scenarios).
 - **Save test entries** as complete or draft, reopen and edit them, download each one as XML, or export them all to CSV.
 - **Import an XForm `.xml` file** or try the built-in sample form without a Kobo account.
 
@@ -57,6 +58,36 @@ Options:
 3. Either paste your **API token** (in Kobo: profile icon → *Account Settings* → *Security* → *API Key*), or log in with your **username and password**. The password is only used once to fetch your token and is never stored.
 4. Go to **Forms → Load my Kobo forms → Download**.
 
+## Test scenarios
+
+Testing the end of a long form shouldn't mean refilling the household roster every time. A **scenario** is a saved set of answers that you can load into any new entry. This is similar to scenarios in the Survey Solutions Designer tester.
+
+**Save one:** fill the form as far as you need, then click **Scenarios** in the form's toolbar. Give the scenario a name and an optional description, tick the **sections** to include, and click **Save scenario**.
+- You can save the whole form or only some sections. For example, save just *Household* and *Household members*, so you can combine the roster with different answers later.
+- To turn an entry you saved earlier into a scenario, click **Save as scenario** next to it on the test entries page.
+
+**Load one:** open **Scenarios** and pick one.
+- **New entry from this** starts a fresh entry with the scenario's answers, including every repeat entry (all 6 roster members), then jumps to the first unanswered question after the scenario's last answer.
+- **Add to current answers** fills the scenario in on top of what you've already entered. If the scenario contains a repeat, its entries replace the ones in the form. This is how you combine scenarios, e.g. "6-person roster" + "head of household employed".
+
+**After the form changes:** load the scenario into the new version as usual. Answers are matched by question path, and if a question has moved to another group, by its name (XLSForm names are unique). A report at the top of the form lists everything that didn't carry over cleanly:
+
+- questions that were removed or renamed, or changed between question and group;
+- answers that are no longer one of the choices (those are left out);
+- answers that now fail a constraint;
+- answers hidden by changed skip logic;
+- questions that were found by name in a new place;
+- the form version the scenario was saved with, if it differs.
+
+Some details:
+- Calculations, `start`/`end`, `deviceid` and the `meta` block aren't saved, since they're recalculated for each new entry.
+- Values from `random()` calculations *are* saved, so a reloaded scenario selects the same random respondent or module.
+- Each new entry still gets its own `instanceID`.
+- **Export** saves a scenario as a `.scenario.json` file to share with colleagues, and **Import file…** adds one.
+- Scenarios from other forms are listed too. Because answers are matched by name, a scenario from a similar form, such as another country's version of the questionnaire, can fill in the questions the two forms share.
+
+Scenarios are kept separately from forms, so deleting and re-importing a form doesn't lose them.
+
 ## External files (CSV / XML / GeoJSON)
 
 When you download or **Refresh** a form, the app also downloads:
@@ -76,6 +107,7 @@ forms/<uid>.xml      downloaded XForms
 forms/<uid>.json     form metadata
 forms/<uid>.media/   the form's media files (CSV, XML, images...)
 submissions/<uid>/   your test entries (.xml + .json)
+scenarios/<id>.json  saved test scenarios (kept even if you delete the form)
 ```
 
 To use a different folder, set the `KOBO_TESTER_HOME` environment variable.
@@ -88,7 +120,6 @@ This is a testing tool, not a full replacement for Enketo or KoboCollect:
 - Geopoint questions take typed coordinates. There's also a "Use my location" button.
 - Entries can't be submitted to Kobo, on purpose. Export them as XML or CSV instead.
 - XLSForm spreadsheets aren't compiled locally. Upload them to Kobo first, or convert them with [pyxform](https://github.com/XLSForm/pyxform).
-- To add, support for saved testing scenarios so don't have to fill whole household roster to test later parts of form. 
 
 If a form uses an XPath function the engine doesn't support, the problem appears in the **Data panel** under *Expression errors* and the rest of the form keeps working.
 
@@ -121,6 +152,7 @@ public/js/form.js     XForm parsing and form session (relevance, calculations, r
 public/js/external.js CSV / XML / GeoJSON media files → secondary instances
 public/js/render.js   renders a form session to the DOM (pages / one-page views)
 public/js/format.js   markdown + safe inline HTML for labels
+public/js/scenario.js test scenarios: capture answers, load them into a (newer) form, report differences
 public/js/app.js      pages: forms list, settings, fill, submissions
 public/sample-form.xml  demo form (uses public/sample-media/)
 ```

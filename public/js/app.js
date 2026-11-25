@@ -4,12 +4,15 @@ import { XForm, FormSession } from './form.js';
 import { FormRenderer, h } from './render.js';
 import { serialize } from './xml.js';
 import { instanceFromFile, DATA_FILE_RE } from './external.js';
+import { captureScenario, applyScenario, formSections, sectionStats, describeReport, summarizeScenario } from './scenario.js';
 
 const app = document.getElementById('app');
 const toastEl = document.getElementById('toast');
 let config = { hasToken: false };
 let koboFormsCache = null;
 let leaveGuard = null; // function returning true if navigation should be blocked
+let pendingScenario = null; // scenario to load into the next fresh entry ({ ...scenario, target: formId })
+let openScenariosOnLoad = false; // open the Scenarios dialog once the fill page is ready
 
 // ---------------------------------------------------------------------------
 // Utilities
@@ -328,7 +331,15 @@ async function fillPage(formId, subName) {
 
   const prefs = JSON.parse(localStorage.getItem('fillPrefs') || '{}');
   const session = new FormSession(form, { language: prefs.lang?.[formId], username: config.username, existingXml: existing?.xml, externalData, itemsets: parsed['itemsets.csv'] || null });
-  let dirty = false;
+  // A test scenario chosen for this new entry ("New entry from this scenario").
+  let activeScenario = null;
+  let scenarioReport = null;
+  if (!existing && pendingScenario?.target === formId) {
+    activeScenario = pendingScenario;
+    scenarioReport = applyScenario(session, activeScenario.xml);
+  }
+  pendingScenario = null;
+  let dirty = !!scenarioReport;
 
   const body = h('div', { class: 'form-body' });
   const main = h('div', { class: 'fill-main' });
@@ -372,6 +383,7 @@ async function fillPage(formId, subName) {
     h('h1', {}, form.title),
     existing ? h('span', { class: 'badge grey' }, `Editing entry from ${fmtDate(existing.savedAt)}`) : null,
     h('span', { class: 'spacer' }),
+    h('button', { class: 'small', title: 'Save these answers as a test scenario, or load one', onclick: () => openScenarios() }, 'Scenarios'),
     langSel, layoutBtn, namesBtn, debugBtn);
 
   const warnings = [...form.warnings];
@@ -443,7 +455,189 @@ async function fillPage(formId, subName) {
     } }, 'Start over'));
 
   const formEl = h('div');
-  body.append(...[warnBox, formEl].filter(Boolean));
+  const reportSlot = h('div');
+  body.append(...[reportSlot, warnBox, formEl].filter(Boolean));
+
+  // ---- test scenarios ------------------------------------------------------
+  const showReport = (sc, r, how) => {
+    const lines = describeReport(r);
+    const reps = Object.entries(r.repeats).map(([k, n]) => `${k} ×${n}`).join(', ');
+    const resume = () => {
+      const n = renderer.resumePoint(r.loaded);
+      if (n) renderer.scrollTo(n);
+      else toast('Every visible question is answered.');
+    };
+    reportSlot.replaceChildren(h('div', { class: 'scenario-report' },
+      h('div', { class: 'row' },
+        h('strong', {}, `${how} “${sc.name}”`),
+        h('span', { class: 'spacer' }),
+        h('button', { class: 'link', onclick: () => reportSlot.replaceChildren() }, 'Dismiss')),
+      h('div', {}, `${r.applied} answer${r.applied === 1 ? '' : 's'} filled in${reps ? ` (${reps})` : ''}.${lines.some((l) => l.level === 'warn') ? '' : ' Everything loaded cleanly ✓'}`),
+      sc.formVersion && form.version && sc.formVersion !== form.version
+        ? h('div', { class: 'muted' }, `Saved with form version ${sc.formVersion}; this form is version ${form.version}.`)
+        : null,
+      lines.length ? h('ul', {}, lines.map((l) => h('li', { class: l.level }, l.text))) : null,
+      h('button', { class: 'small', onclick: resume }, 'Continue where the scenario ends ›')));
+    return resume;
+  };
+
+  const downloadJSON = (obj, filename) => {
+    const url = URL.createObjectURL(new Blob([JSON.stringify(obj, null, 2)], { type: 'application/json' }));
+    const a = h('a', { href: url, download: filename });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const openScenarios = async () => {
+    const dlg = h('dialog', { class: 'modal scenarios' });
+    dlg.addEventListener('close', () => dlg.remove());
+    const close = () => {
+      dlg.close();
+      dlg.remove();
+    };
+    document.body.append(dlg);
+
+    const sections = formSections(session);
+    const stats = sectionStats(session);
+    const sectionBoxes = sections.map((sec) => {
+      const st = stats[sec.name] || { answers: 0, instances: 0 };
+      const box = h('input', { type: 'checkbox', value: sec.name, checked: st.answers > 0 });
+      const extra = sec.repeat ? `${st.instances} entr${st.instances === 1 ? 'y' : 'ies'}, ` : '';
+      return h('label', { class: 'check' }, box, ` ${sec.label} `, h('span', { class: 'muted' }, `(${extra}${st.answers} answer${st.answers === 1 ? '' : 's'})`));
+    });
+    const nameIn = h('input', { type: 'text', placeholder: 'e.g. Household of 6: 2 adults, 4 children', value: activeScenario?.name || '' });
+    const descIn = h('textarea', { rows: 2, placeholder: 'What this scenario tests (optional)' }, activeScenario?.description || '');
+    const chosen = () => sectionBoxes.map((l) => l.querySelector('input')).filter((b) => b.checked).map((b) => b.value);
+    const payload = () => {
+      const pick = chosen();
+      if (!pick.length) throw new Error('Choose at least one section to save');
+      const cap = captureScenario(session, { sections: pick.length === sections.length ? undefined : pick });
+      if (!cap.answers) throw new Error('There are no answers to save in those sections yet');
+      const labels = sections.filter((x) => pick.includes(x.name)).map((x) => x.label);
+      return { formId, formTitle: form.title, formVersion: form.version, name: nameIn.value.trim(), description: descIn.value.trim(), sections: labels, answers: cap.answers, repeats: cap.repeats, xml: cap.xml };
+    };
+    const saveNew = async () => {
+      const rec = await api('/api/scenarios', { method: 'POST', body: payload() });
+      activeScenario = rec;
+      toast(`Saved scenario “${rec.name}” (${rec.answers} answers)`);
+      drawForm();
+      drawList();
+    };
+    const update = async () => {
+      if (!confirm(`Replace the answers saved in “${activeScenario.name}” with the current ones?`)) return;
+      const rec = await api(`/api/scenarios/${encodeURIComponent(activeScenario.id)}`, { method: 'PUT', body: payload() });
+      activeScenario = rec;
+      toast(`Updated “${rec.name}”`);
+      drawForm();
+      drawList();
+    };
+
+    const listEl = h('div');
+    const importIn = h('input', { type: 'file', accept: '.json,application/json', hidden: true, onchange: async (e) => {
+      const file = e.target.files[0];
+      e.target.value = '';
+      if (!file) return;
+      try {
+        const data = JSON.parse(await file.text());
+        if (!data.xml || !data.name) throw new Error('That file is not a Kobo Tester scenario');
+        const sum = summarizeScenario(data.xml);
+        await api('/api/scenarios', { method: 'POST', body: { ...data, formId, formTitle: form.title, answers: data.answers ?? sum.answers, repeats: data.repeats ?? sum.repeats } });
+        toast(`Imported “${data.name}”`);
+        drawList();
+      } catch (err) {
+        toast(err.message, { error: true });
+      }
+    } });
+
+    const scenarioItem = (sc) => {
+      const reps = Object.entries(sc.repeats || {}).map(([k, n]) => `${k} ×${n}`).join(', ');
+      const older = sc.formVersion && form.version && sc.formVersion !== form.version;
+      const full = () => api(`/api/scenarios/${encodeURIComponent(sc.id)}`);
+      return h('div', { class: 'scenario-item' + (activeScenario?.id === sc.id ? ' active' : '') },
+        h('div', { class: 'row' },
+          h('strong', {}, sc.name),
+          older ? h('span', { class: 'badge grey', title: `Saved with form version ${sc.formVersion}; this is ${form.version}` }, 'other form version') : null,
+          sc.formId !== formId ? h('span', { class: 'badge grey' }, `from ${sc.formTitle || sc.formId}`) : null),
+        sc.description ? h('div', { class: 'desc' }, sc.description) : null,
+        h('div', { class: 'muted small' },
+          [`${sc.answers ?? '?'} answers`, reps, (sc.sections || []).join(', '), `saved ${fmtDate(sc.updatedAt)}`].filter(Boolean).join(' · ')),
+        h('div', { class: 'row actions' },
+          h('button', { class: 'small', title: 'Start a new, empty entry and fill it with this scenario', onclick: (e) => busy(e.target, async () => {
+            if (dirty && !confirm('Discard the current answers and start a new entry from this scenario?')) return;
+            pendingScenario = { ...(await full()), target: formId };
+            dirty = false;
+            close();
+            if (location.hash === `#/fill/${encodeURIComponent(formId)}`) route();
+            else location.hash = `#/fill/${encodeURIComponent(formId)}`;
+          }) }, 'New entry from this'),
+          h('button', { class: 'small secondary', title: 'Fill in this scenario’s answers on top of the current ones (repeats it contains are replaced)', onclick: (e) => busy(e.target, async () => {
+            const rec = await full();
+            const r = applyScenario(session, rec.xml);
+            dirty = true;
+            renderer.render();
+            close();
+            showReport(rec, r, 'Added');
+            drawDebug();
+          }) }, 'Add to current answers'),
+          h('span', { class: 'spacer' }),
+          h('button', { class: 'link', onclick: (e) => busy(e.target, async () => {
+            const { id, ...rec } = await full();
+            downloadJSON({ kind: 'kobo-tester-scenario', ...rec }, `${rec.name.replace(/[^\w\s-]+/g, '').trim() || 'scenario'}.scenario.json`);
+          }) }, 'Export'),
+          h('button', { class: 'link danger', onclick: (e) => busy(e.target, async () => {
+            if (!confirm(`Delete the scenario “${sc.name}”?`)) return;
+            await api(`/api/scenarios/${encodeURIComponent(sc.id)}`, { method: 'DELETE' });
+            if (activeScenario?.id === sc.id) activeScenario = null;
+            drawForm();
+            drawList();
+          }) }, 'Delete')));
+    };
+
+    const drawList = async () => {
+      let all = [];
+      try {
+        all = await api('/api/scenarios');
+      } catch (e) {
+        listEl.replaceChildren(h('div', { class: 'error' }, e.message));
+        return;
+      }
+      const mine = all.filter((x) => x.formId === formId);
+      const others = all.filter((x) => x.formId !== formId);
+      listEl.replaceChildren(
+        mine.length ? h('div', {}, mine.map(scenarioItem)) : h('div', { class: 'empty' }, 'No scenarios for this form yet.'),
+        others.length
+          ? h('details', { class: 'other-scenarios' },
+              h('summary', {}, `Scenarios from other forms (${others.length})`),
+              h('p', { class: 'muted small' }, 'Answers are matched by question name, so a scenario from a similar form (e.g. another country’s version) can fill in the questions they share.'),
+              others.map(scenarioItem))
+          : null);
+    };
+
+    const saveBox = h('div');
+    const drawForm = () => {
+      saveBox.replaceChildren(
+        h('label', { class: 'field' }, h('span', {}, 'Name'), nameIn),
+        h('label', { class: 'field' }, h('span', {}, 'Description'), descIn),
+        h('div', { class: 'field' }, h('span', {}, 'Sections to include'), h('div', { class: 'checks' }, sectionBoxes)),
+        h('div', { class: 'row' },
+          h('button', { onclick: (e) => busy(e.target, async () => {
+            if (!nameIn.value.trim()) throw new Error('Give the scenario a name');
+            await saveNew();
+          }) }, activeScenario ? 'Save as new scenario' : 'Save scenario'),
+          activeScenario ? h('button', { class: 'secondary', onclick: (e) => busy(e.target, update) }, `Update “${activeScenario.name}”`) : null));
+    };
+    drawForm();
+
+    dlg.append(
+      h('div', { class: 'row' }, h('h2', {}, 'Test scenarios'), h('span', { class: 'spacer' }), h('button', { class: 'link', onclick: close }, 'Close')),
+      h('p', { class: 'muted' }, 'Save a set of answers — say a household roster with 6 members — and load it into a new entry later, even after the form has been updated. Questions are matched by name, and anything that no longer fits is reported.'),
+      h('section', {}, h('h3', {}, 'Save the current answers'), saveBox),
+      h('section', {}, h('div', { class: 'row' }, h('h3', {}, 'Load a scenario'), h('span', { class: 'spacer' }), importIn, h('button', { class: 'link', onclick: () => importIn.click() }, 'Import file…')), listEl));
+    dlg.showModal();
+    drawList();
+  };
 
   // Pager (pages mode)
   const backBtn = h('button', { class: 'secondary', onclick: () => renderer.prev() }, '‹ Back');
@@ -529,6 +723,14 @@ async function fillPage(formId, subName) {
   leaveGuard = () => dirty;
   applyLayout();
   drawDebug();
+  if (scenarioReport) {
+    const resume = showReport(activeScenario, scenarioReport, 'Loaded');
+    resume();
+  }
+  if (openScenariosOnLoad) {
+    openScenariosOnLoad = false;
+    openScenarios();
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -570,6 +772,10 @@ async function submissionsPage(formId) {
                 h('td', { class: 'actions' },
                   h('button', { class: 'link', onclick: () => (location.hash = `#/fill/${encodeURIComponent(formId)}/${encodeURIComponent(s.name)}`) }, 'Open'),
                   h('button', { class: 'link', onclick: download(s.name) }, 'XML'),
+                  h('button', { class: 'link', title: 'Open this entry and save its answers as a test scenario', onclick: () => {
+                    openScenariosOnLoad = true;
+                    location.hash = `#/fill/${encodeURIComponent(formId)}/${encodeURIComponent(s.name)}`;
+                  } }, 'Save as scenario'),
                   h('button', { class: 'link danger', onclick: async () => {
                     if (!confirm('Delete this test entry?')) return;
                     await api(`/api/forms/${encodeURIComponent(formId)}/submissions/${encodeURIComponent(s.name)}`, { method: 'DELETE' });
