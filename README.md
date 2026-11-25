@@ -35,10 +35,6 @@ Kobo Tester opens in its own window, runs without a console window, and quits wh
 
 **To update,** download the new zip and run its installer. Your forms, test entries and Kobo token stay in `%USERPROFILE%\.kobo-tester`, and installing or uninstalling never touches them. If something goes wrong, look in `%USERPROFILE%\.kobo-tester\kobo-tester.log`.
 
-> **Why not a plain `.exe`?** Many organization-managed PCs block unsigned executables that are new to Microsoft's reputation service. One example is the Defender attack-surface-reduction rule "Block executable files from running unless they meet a prevalence, age, or trusted list criterion". The installer avoids this by running the app on the Node.js you already have installed, which is signed and trusted.
->
-> `npm run build:exe` still builds a self-contained `dist/Kobo Tester.exe` (about 100 MB, with Node built in). It works on PCs without that rule, or once IT allowlists or signs it.
-
 ## Run from source (any platform)
 
 **Windows:** double-click **`Start Kobo Tester.bat`**.
@@ -66,8 +62,6 @@ When you download or **Refresh** a form, the app also downloads:
 - every file on the form's **Settings → Media** page in Kobo (CSV lookups, images, audio and so on, including files added by URL), and
 - the XML for each **linked project** (Kobo's dynamic data attachments). These contain the *current* submissions of the source project, so refresh to pick up new data.
 
-Data files are loaded the same way ODK Collect loads them:
-
 If a file the form needs is missing, a yellow warning names it with an **Upload it** button. You can also use **Data panel → + Add or replace a media file** to try different lookup data or to supply files for an imported XForm. Files you add by hand are kept when you refresh from Kobo, unless Kobo has a file with the same name.
 
 ## Where things are stored
@@ -83,8 +77,6 @@ submissions/<uid>/   your test entries (.xml + .json)
 ```
 
 To use a different folder, set the `KOBO_TESTER_HOME` environment variable.
-
-The server listens on `127.0.0.1` only and refuses API calls from other websites. Your token is sent only to the Kobo server you configured.
 
 ## What it doesn't do (yet)
 
