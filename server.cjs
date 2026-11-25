@@ -3,17 +3,34 @@
 // Serves the UI, proxies the KoboToolbox API (so your token never leaves this
 // machine except to Kobo), and stores forms + test submissions on disk.
 //
-// No npm dependencies: run with `node server.js` (Node 18+).
+// No npm dependencies: run with `node server.cjs` (Node 18+), or as the packaged
+// single-file app (Kobo Tester.exe), where the UI files are embedded as assets.
+// CommonJS on purpose: that's what Node's single executable applications run.
 
-import http from 'node:http';
-import fs from 'node:fs/promises';
-import { existsSync, mkdirSync } from 'node:fs';
-import path from 'node:path';
-import os from 'node:os';
-import { spawn } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+const http = require('node:http');
+const fs = require('node:fs/promises');
+const { existsSync, mkdirSync, appendFileSync, readFileSync } = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const { spawn } = require('node:child_process');
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
+// Running as a packaged executable?
+let sea = null;
+try {
+  const m = require('node:sea');
+  if (m.isSea()) sea = m;
+} catch {
+  /* older Node, or not packaged */
+}
+
+const VERSION = (() => {
+  try {
+    return sea ? sea.getAsset('version', 'utf8') : JSON.parse(readFileSync(path.join(__dirname, 'package.json'), 'utf8')).version;
+  } catch {
+    return 'dev';
+  }
+})();
+
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const DATA_DIR = process.env.KOBO_TESTER_HOME || path.join(os.homedir(), '.kobo-tester');
 const FORMS_DIR = path.join(DATA_DIR, 'forms');
@@ -23,8 +40,48 @@ const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
 const args = process.argv.slice(2);
 const NO_OPEN = args.includes('--no-open') || process.env.KOBO_TESTER_NO_OPEN === '1';
 const PORT = Number(argValue('--port') || process.env.PORT || 8737);
+// Started from the installed shortcut (launch.cjs passes --background) or packaged: no console,
+// so log to a file, and quit when the app window is closed. `node server.cjs` runs until Ctrl+C.
+const BACKGROUND = !!sea || args.includes('--background');
+const EXIT_WHEN_CLOSED = ((BACKGROUND && !NO_OPEN) || args.includes('--exit-when-closed')) && !args.includes('--keep-running');
 
 for (const d of [DATA_DIR, FORMS_DIR, SUBS_DIR]) mkdirSync(d, { recursive: true });
+
+// Without a console window, also log to a file.
+const LOG_FILE = path.join(DATA_DIR, 'kobo-tester.log');
+function log(...parts) {
+  const line = parts.map((p) => (p instanceof Error ? p.stack : String(p))).join(' ');
+  if (!BACKGROUND) console.log(line);
+  else {
+    try {
+      appendFileSync(LOG_FILE, `${new Date().toISOString()} ${line}\n`);
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+// UI files: from disk in development, from the executable's embedded assets when packaged.
+async function readPublic(rel) {
+  if (sea) {
+    try {
+      return Buffer.from(sea.getAsset('public/' + rel));
+    } catch {
+      return null;
+    }
+  }
+  const file = path.resolve(PUBLIC_DIR, rel);
+  if (!file.startsWith(PUBLIC_DIR + path.sep)) return null;
+  return fs.readFile(file).catch(() => null);
+}
+
+async function listPublic(dirRel) {
+  if (sea) {
+    const prefix = `public/${dirRel}/`;
+    return sea.getAssetKeys().filter((k) => k.startsWith(prefix) && !k.slice(prefix.length).includes('/')).map((k) => k.slice(prefix.length));
+  }
+  return fs.readdir(path.join(PUBLIC_DIR, dirRel)).catch(() => []);
+}
 
 function argValue(name) {
   const i = args.indexOf(name);
@@ -360,15 +417,16 @@ async function readJSON(req) {
 }
 
 async function serveStatic(req, res, pathname) {
-  const rel = pathname === '/' ? 'index.html' : decodeURIComponent(pathname.slice(1));
-  const file = path.resolve(PUBLIC_DIR, rel);
-  if (!file.startsWith(PUBLIC_DIR + path.sep)) return send(res, 403, { error: 'Forbidden' });
+  let rel;
   try {
-    const data = await fs.readFile(file);
-    send(res, 200, data, MIME[path.extname(file)] || 'application/octet-stream');
+    rel = pathname === '/' ? 'index.html' : decodeURIComponent(pathname.slice(1));
   } catch {
-    send(res, 404, { error: 'Not found' });
+    return send(res, 400, { error: 'Bad path' });
   }
+  if (rel.split(/[\\/]/).some((p) => p === '..' || p === '') || rel.includes('\0')) return send(res, 403, { error: 'Forbidden' });
+  const data = await readPublic(rel);
+  if (!data) return send(res, 404, { error: 'Not found' });
+  send(res, 200, data, MIME[path.extname(rel).toLowerCase()] || 'application/octet-stream');
 }
 
 // Only accept API calls from our own page (blocks other websites from poking the local API).
@@ -396,8 +454,11 @@ const route = (method, pattern, handler) => {
 
 route('GET', '/api/config', async () => {
   const cfg = await readConfig();
-  return { server: cfg.server, hasToken: !!cfg.token, username: cfg.username || '', dataDir: DATA_DIR };
+  return { server: cfg.server, hasToken: !!cfg.token, username: cfg.username || '', dataDir: DATA_DIR, version: VERSION, packaged: !!sea, exitWhenClosed: EXIT_WHEN_CLOSED };
 });
+
+// Lets a second launch find the running app (single instance).
+route('GET', '/api/ping', async () => ({ app: 'kobo-tester', version: VERSION }));
 
 route('POST', '/api/config', async (req) => {
   const body = await readJSON(req);
@@ -461,9 +522,8 @@ route('POST', '/api/forms/import', async (req) => {
 });
 
 route('POST', '/api/forms/sample', async () => {
-  const xml = await fs.readFile(path.join(PUBLIC_DIR, 'sample-form.xml'), 'utf8');
-  const sampleMedia = path.join(PUBLIC_DIR, 'sample-media');
-  for (const f of await fs.readdir(sampleMedia)) await writeMedia('sample', f, await fs.readFile(path.join(sampleMedia, f)), 'sample');
+  const xml = (await readPublic('sample-form.xml')).toString('utf8');
+  for (const f of await listPublic('sample-media')) await writeMedia('sample', f, await readPublic(`sample-media/${f}`), 'sample');
   return saveForm('sample', xml, { source: 'sample', name: 'Sample household survey' });
 });
 
@@ -577,7 +637,7 @@ async function handle(req, res) {
       return send(res, 200, result ?? {});
     } catch (e) {
       const status = e.status || 500;
-      if (status === 500) console.error(e);
+      if (status === 500) log(e);
       return send(res, status, { error: e.message });
     }
   }
@@ -590,62 +650,126 @@ async function handle(req, res) {
 
 let actualPort = PORT;
 
-function openWindow(url) {
-  const tryRun = (cmd, cmdArgs) =>
-    new Promise((resolve) => {
-      try {
-        const p = spawn(cmd, cmdArgs, { detached: true, stdio: 'ignore', windowsHide: true });
-        p.on('error', () => resolve(false));
-        p.on('spawn', () => {
-          p.unref();
-          resolve(true);
-        });
-      } catch {
-        resolve(false);
-      }
-    });
+// ---- open an app window ------------------------------------------------------
 
-  (async () => {
-    if (process.platform === 'win32') {
-      // Edge's --app mode gives a clean, app-like window; fall back to the default browser.
-      if (await tryRun('cmd', ['/c', 'start', '', 'msedge', `--app=${url}`])) return;
-      await tryRun('cmd', ['/c', 'start', '', url]);
-    } else if (process.platform === 'darwin') {
-      if (await tryRun('open', ['-na', 'Google Chrome', '--args', `--app=${url}`])) return;
-      await tryRun('open', [url]);
-    } else if (existsSync('/proc/sys/fs/binfmt_misc/WSLInterop')) {
-      await tryRun('cmd.exe', ['/c', 'start', '', url]);
-    } else {
-      for (const b of ['google-chrome', 'chromium', 'chromium-browser', 'microsoft-edge']) {
-        if (await tryRun(b, [`--app=${url}`])) return;
-      }
-      await tryRun('xdg-open', [url]);
+function tryRun(cmd, cmdArgs) {
+  return new Promise((resolve) => {
+    try {
+      const p = spawn(cmd, cmdArgs, { detached: true, stdio: 'ignore', windowsHide: true });
+      p.on('error', () => resolve(false));
+      p.on('spawn', () => {
+        p.unref();
+        resolve(true);
+      });
+    } catch {
+      resolve(false);
     }
-  })();
+  });
+}
+
+function windowsBrowsers() {
+  const roots = [process.env['ProgramFiles(x86)'], process.env.ProgramFiles, process.env.LOCALAPPDATA].filter(Boolean);
+  const rel = ['Microsoft\\Edge\\Application\\msedge.exe', 'Google\\Chrome\\Application\\chrome.exe'];
+  const out = [];
+  for (const r of rel) for (const root of roots) out.push(path.join(root, r));
+  return out.filter((p) => existsSync(p));
+}
+
+async function openWindow(url) {
+  // Chromium "app" mode gives a clean window without tabs or an address bar.
+  const appArgs = [`--app=${url}`, '--new-window', '--window-size=1280,900'];
+  if (process.platform === 'win32') {
+    for (const exe of windowsBrowsers()) if (await tryRun(exe, appArgs)) return;
+    await tryRun('cmd', ['/c', 'start', '', url]);
+  } else if (process.platform === 'darwin') {
+    for (const app of ['Google Chrome', 'Microsoft Edge']) if (existsSync(`/Applications/${app}.app`) && (await tryRun('open', ['-na', app, '--args', ...appArgs]))) return;
+    await tryRun('open', [url]);
+  } else if (existsSync('/proc/sys/fs/binfmt_misc/WSLInterop')) {
+    await tryRun('cmd.exe', ['/c', 'start', '', url]);
+  } else {
+    for (const b of ['google-chrome', 'chromium', 'chromium-browser', 'microsoft-edge']) if (await tryRun(b, appArgs)) return;
+    await tryRun('xdg-open', [url]);
+  }
+}
+
+// ---- quit when the window is closed ------------------------------------------
+// Each open page holds a Server-Sent Events connection. When the last one closes
+// (and no page reconnects within a few seconds, e.g. on reload), the app exits.
+
+const clients = new Set();
+let everConnected = false;
+let exitTimer = null;
+
+function scheduleExitCheck(ms) {
+  if (!EXIT_WHEN_CLOSED) return;
+  clearTimeout(exitTimer);
+  exitTimer = setTimeout(() => {
+    if (clients.size === 0) {
+      log('No open windows; exiting.');
+      process.exit(0);
+    }
+  }, ms);
+}
+
+function handleEvents(req, res) {
+  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
+  res.write(`event: hello\ndata: ${JSON.stringify({ version: VERSION })}\n\n`);
+  clients.add(res);
+  everConnected = true;
+  clearTimeout(exitTimer);
+  const keepAlive = setInterval(() => res.write(': keep-alive\n\n'), 25000);
+  req.on('close', () => {
+    clearInterval(keepAlive);
+    clients.delete(res);
+    if (clients.size === 0) scheduleExitCheck(8000);
+  });
+}
+
+// ---- start -------------------------------------------------------------------
+
+async function existingInstance(port) {
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/api/ping`, { signal: AbortSignal.timeout(1500) });
+    const data = await res.json();
+    return data.app === 'kobo-tester';
+  } catch {
+    return false;
+  }
 }
 
 function listen(port, attemptsLeft = 10) {
   const server = http.createServer((req, res) => {
+    if (req.url === '/api/events' && req.method === 'GET') return sameOrigin(req) ? handleEvents(req, res) : send(res, 403, { error: 'Forbidden' });
     handle(req, res).catch((e) => {
-      console.error(e);
+      log(e);
       send(res, 500, { error: 'Internal error' });
     });
   });
-  server.on('error', (e) => {
-    if (e.code === 'EADDRINUSE' && attemptsLeft > 0) listen(port + 1, attemptsLeft - 1);
-    else {
-      console.error(e.message);
-      process.exit(1);
+  server.on('error', async (e) => {
+    if (e.code === 'EADDRINUSE') {
+      // Already running? Just open another window onto it.
+      if (port === PORT && (await existingInstance(port))) {
+        log(`Kobo Tester is already running on port ${port}; opening a window.`);
+        if (!NO_OPEN) await openWindow(`http://127.0.0.1:${port}/`);
+        setTimeout(() => process.exit(0), 500);
+        return;
+      }
+      if (attemptsLeft > 0) return listen(port + 1, attemptsLeft - 1);
     }
+    log('Could not start the server:', e.message);
+    process.exit(1);
   });
   server.listen(port, '127.0.0.1', () => {
     actualPort = port;
     const url = `http://127.0.0.1:${port}/`;
-    console.log(`Kobo Tester Desktop running at ${url}`);
-    console.log(`Data folder: ${DATA_DIR}`);
-    console.log('Press Ctrl+C to stop.');
+    log(`Kobo Tester ${VERSION} running at ${url}`);
+    log(`Data folder: ${DATA_DIR}`);
+    if (!BACKGROUND) console.log(EXIT_WHEN_CLOSED ? 'Close the app window to quit.' : 'Press Ctrl+C to stop.');
     if (!NO_OPEN) openWindow(url);
+    // If no window ever connects (browser failed to open), don't linger forever.
+    if (EXIT_WHEN_CLOSED) setTimeout(() => !everConnected && scheduleExitCheck(0), 10 * 60 * 1000);
   });
 }
 
+process.on('uncaughtException', (e) => log('Uncaught:', e));
 listen(PORT);

@@ -5,8 +5,6 @@ A small desktop app for **testing KoboToolbox forms on your computer**. Pull for
 ## Features
 
 - **Pull forms from Kobo.** Lists every form in your account (deployed, draft and archived) and downloads the compiled XForm along with all of its media files. You get the *latest saved version*, so you can test changes before you deploy them.
-- **Same page structure as KoboCollect / Enketo "pages".** One question per screen, `field-list` groups (and `field-list` repeats) on one screen, an "Add another …?" step after each repeat, and an end screen. **Next** won't move on until the page's required questions and constraints pass. Use **Back**, or **Jump to…** for any question. **View: one page** switches to Enketo's single scrolling page. The choice is remembered per form.
-- **Formatted text, as in Collect.** `**bold**`, `*italic*`, `# headings`, lists, `[links](https://…)` and line breaks, plus inline HTML such as `<span style="color:red">`, `<u>`, `<b>`, `<br>` and `<font color>`. This applies to labels, hints, choices and constraint messages. Answers shown through `${field}` references are always displayed as plain text, and unsafe HTML (scripts, event handlers, `javascript:` links) is shown as text rather than run.
 - **Fill forms offline** with live:
   - relevance (skip logic) for questions, groups and repeats
   - constraints with your custom messages, and required fields
@@ -22,19 +20,37 @@ A small desktop app for **testing KoboToolbox forms on your computer**. Pull for
 - **Save test entries** as complete or draft, reopen and edit them, download each one as XML, or export them all to CSV.
 - **Import an XForm `.xml` file** or try the built-in sample form without a Kobo account.
 
-## Requirements
+## Install (Windows)
 
-- [Node.js](https://nodejs.org) 18 or newer (the LTS installer is fine). There are no other dependencies and no `npm install` step.
+1. Install [Node.js](https://nodejs.org) 18 or newer, if you don't already have it. The LTS installer is fine.
+2. Download **`Kobo-Tester-<version>-windows.zip`** from the repo's [**Releases**](../../releases/latest) page.
+3. Right-click the zip and choose **Extract All**, then double-click **`Install Kobo Tester.cmd`** in the extracted folder.
 
-## Run it
+The installer doesn't need admin rights. It:
+- copies the app to `%LOCALAPPDATA%\Programs\Kobo Tester`;
+- adds **Kobo Tester** shortcuts to the Start menu and the desktop;
+- adds an entry in **Settings › Apps**, so you can uninstall it there.
+
+Kobo Tester opens in its own window, runs without a console window, and quits when you close that window. If you start it while it's already running, it opens another window onto the same app.
+
+**To update,** download the new zip and run its installer. Your forms, test entries and Kobo token stay in `%USERPROFILE%\.kobo-tester`, and installing or uninstalling never touches them. If something goes wrong, look in `%USERPROFILE%\.kobo-tester\kobo-tester.log`.
+
+> **Why not a plain `.exe`?** Many organization-managed PCs block unsigned executables that are new to Microsoft's reputation service. One example is the Defender attack-surface-reduction rule "Block executable files from running unless they meet a prevalence, age, or trusted list criterion". The installer avoids this by running the app on the Node.js you already have installed, which is signed and trusted.
+>
+> `npm run build:exe` still builds a self-contained `dist/Kobo Tester.exe` (about 100 MB, with Node built in). It works on PCs without that rule, or once IT allowlists or signs it.
+
+## Run from source (any platform)
 
 **Windows:** double-click **`Start Kobo Tester.bat`**.
 **macOS / Linux:** double-click or run `./start.command`.
-**Any platform:** `node server.js` (or `npm start`).
+**Any platform:** `node server.cjs` (or `npm start`).
 
-The app opens in its own window (Edge app mode on Windows, otherwise your browser) at `http://127.0.0.1:8737`. Keep the console window open while you use it, and close it to quit.
+The app opens in its own window (Edge or Chrome app mode, otherwise your browser) at `http://127.0.0.1:8737`. Keep the console open while you use it, and press Ctrl+C to quit.
 
-Options: `node server.js --port 9000` picks a different port, and `--no-open` skips opening a window.
+Options:
+- `--port 9000` picks a different port.
+- `--no-open` skips opening a window.
+- `--exit-when-closed` quits when the last app window closes.
 
 ## Connect to Kobo
 
@@ -51,15 +67,6 @@ When you download or **Refresh** a form, the app also downloads:
 - the XML for each **linked project** (Kobo's dynamic data attachments). These contain the *current* submissions of the source project, so refresh to pick up new data.
 
 Data files are loaded the same way ODK Collect loads them:
-
-| In your XLSForm | File | How it's used |
-|---|---|---|
-| `select_one_from_file facilities.csv` | `facilities.csv` | each row is a choice (`name` → value, `label` → label); `choice_filter` works on any column |
-| `pulldata('facilities', 'type', 'name', ${facility})` | `facilities.csv` | looks up a column by key |
-| `instance('households')/root/item[...]`, linked project | `households.xml` | used as an XML instance |
-| `select_one_from_file wells.geojson` | `wells.geojson` | each feature is a choice; `geometry` and `properties` are columns |
-| `select_one_external village` + `external_choices` sheet | `itemsets.csv` | rows with `list_name` = `village`; `choice_filter` works on any column; labels from `label::<language>` or `label`. If Kobo has no `itemsets.csv` media file, the app builds one from the form's `external_choices` sheet. |
-| appearance `search('markets', 'contains', 'name,town', ${q})` | `markets.csv` | Collect's rules: `contains` / `matches` / `startsWith` / `endsWith` (case-insensitive) over one or more columns, optional 6th-argument exact filter, `sortby` column ordering. The choice row's *name* is the value column, its *label* lists the display column(s) (`name, town` shows "Monday Market (town: Maiduguri)"), its *image* names an image column, and choices with numeric names stay as fixed choices (e.g. `99` Other). |
 
 If a file the form needs is missing, a yellow warning names it with an **Upload it** button. You can also use **Data panel → + Add or replace a media file** to try different lookup data or to supply files for an imported XForm. Files you add by hand are kept when you refresh from Kobo, unless Kobo has a file with the same name.
 
@@ -95,12 +102,26 @@ If a form uses an XPath function the engine doesn't support, the problem appears
 
 ```
 npm test          # engine tests (XPath, relevance, repeats, calculations, validation)
+npm run package   # dist/Kobo-Tester-<version>-windows.zip (installer + app)
+npm run build:exe # dist/Kobo Tester.exe (single executable; run with Node 26+ on Windows)
+```
+
+**Releasing:** bump `version` in `package.json`, commit, then tag and push:
+
+```
+git tag v0.2.1 && git push origin v0.2.1
+```
+
+The *Release* GitHub Action runs the tests, builds the zip and publishes it on the Releases page.
 ```
 
 Project layout:
 
 ```
-server.js             local HTTP server, Kobo API proxy, file storage
+server.cjs            local HTTP server, Kobo API proxy, file storage
+launch.cjs            starts the server in the background (used by the installed shortcuts)
+installer/            Windows per-user installer script
+scripts/              release zip and single-executable build scripts
 public/index.html     app shell
 public/js/xml.js      tiny XML parser / serializer
 public/js/xpath.js    XPath 1.0 evaluator + ODK function library
@@ -114,6 +135,3 @@ public/sample-form.xml  demo form (uses public/sample-media/)
 
 The engine (`xml.js`, `xpath.js`, `form.js`) has no DOM dependencies, so it runs under Node for the tests.
 
-## License
-
-MIT

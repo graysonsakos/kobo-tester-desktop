@@ -1,12 +1,14 @@
 {
   "name": "kobo-tester-desktop",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Pull KoboToolbox forms and fill them in locally on your desktop for testing.",
   "type": "module",
-  "main": "server.js",
-  "bin": { "kobo-tester": "server.js" },
+  "main": "server.cjs",
+  "bin": { "kobo-tester": "server.cjs" },
   "scripts": {
-    "start": "node server.js",
+    "start": "node server.cjs",
+    "build:exe": "node scripts/build-exe.mjs",
+    "package": "python3 scripts/package.py",
     "test": "node --test test/"
   },
   "engines": { "node": ">=18" },

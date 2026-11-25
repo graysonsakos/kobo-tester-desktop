@@ -266,6 +266,7 @@ async function settingsPage() {
     h('div', { class: 'panel' },
       h('h2', {}, 'This computer'),
       h('p', { style: 'margin-top:0' }, 'Forms, test entries and your token are stored in ', h('code', {}, config.dataDir), '.'),
+      h('p', { class: 'muted', style: 'font-size:13px' }, `Kobo Tester version ${config.version || 'dev'}.`),
       config.hasToken
         ? h('button', { class: 'danger small', onclick: async () => { await api('/api/logout', { method: 'POST' }); config = await api('/api/config'); koboFormsCache = null; setAccount(); route(); } }, 'Disconnect (forget token)')
         : null)
@@ -589,4 +590,6 @@ async function submissionsPage(formId) {
   }
   setAccount();
   route();
+  // Tells the local server this window is open; the installed app quits when the last window closes.
+  if (config?.exitWhenClosed && window.EventSource) new EventSource('/api/events');
 })();
