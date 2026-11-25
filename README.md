@@ -2,7 +2,7 @@
 
 A small desktop app for **testing KoboToolbox forms on your computer**. Pull forms from your Kobo account, fill them in locally, and check that skip logic, constraints, calculations, choice filters and repeats behave the way you expect. Nothing gets submitted to Kobo, so your real data stays clean.
 
-Good for very large forms that run up against limits of KoboToolBox's Enketo online tester. Also, allows you test page displays as enumerators would see them in KoboCollect. Save progress to allow for testing scenarios as you update form. 
+Good for very large forms that run up against limits of KoboToolBox's Enketo online tester. Also, allows you test page displays as enumerators would see them in KoboCollect. 
 
 ## Features
 
@@ -89,6 +89,7 @@ This is a testing tool, not a full replacement for Enketo or KoboCollect:
 - Formatting follows Collect's rules. Enketo is slightly stricter about spaces inside `** … **`, so a few labels may look different there.
 - Entries can't be submitted to Kobo, on purpose. Export them as XML or CSV instead.
 - XLSForm spreadsheets aren't compiled locally. Upload them to Kobo first, or convert them with [pyxform](https://github.com/XLSForm/pyxform).
+- To add, support for saved testing scenarios so don't have to fill whole household roster to test later parts of form. 
 
 If a form uses an XPath function the engine doesn't support, the problem appears in the **Data panel** under *Expression errors* and the rest of the form keeps working.
 
