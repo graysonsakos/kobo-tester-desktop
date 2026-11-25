@@ -180,9 +180,11 @@ legend { padding: 0 6px; }
 .paged-only { display: none; }
 .paged .paged-only { display: block; }
 .paged .page-unit:not(.current-page) { display: none; }
-.paged fieldset.group:not(.current-page):not(:has(.current-page)),
-.paged .repeat:not(:has(.current-page)),
-.paged .repeat-instance:not(.current-page):not(:has(.current-page)) { display: none; }
+/* Hide groups/repeats that neither are nor contain the current page, but never ones
+   inside it (e.g. a field-list group nested in a field-list page). */
+.paged fieldset.group:not(.current-page):not(:has(.current-page)):not(.current-page *),
+.paged .repeat:not(:has(.current-page)):not(.current-page *),
+.paged .repeat-instance:not(.current-page):not(:has(.current-page)):not(.current-page *) { display: none; }
 .paged .repeat-instance { border-style: solid; }
 .paged .q.current-page, .paged fieldset.current-page { min-height: 120px; }
 .add-repeat { margin-bottom: 12px; }
