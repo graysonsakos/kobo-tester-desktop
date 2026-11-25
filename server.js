@@ -1,0 +1,477 @@
+#!/usr/bin/env node
+// Kobo Tester Desktop — local server.
+// Serves the UI, proxies the KoboToolbox API (so your token never leaves this
+// machine except to Kobo), and stores forms + test submissions on disk.
+//
+// No npm dependencies: run with `node server.js` (Node 18+).
+
+import http from 'node:http';
+import fs from 'node:fs/promises';
+import { existsSync, mkdirSync } from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PUBLIC_DIR = path.join(__dirname, 'public');
+const DATA_DIR = process.env.KOBO_TESTER_HOME || path.join(os.homedir(), '.kobo-tester');
+const FORMS_DIR = path.join(DATA_DIR, 'forms');
+const SUBS_DIR = path.join(DATA_DIR, 'submissions');
+const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
+
+const args = process.argv.slice(2);
+const NO_OPEN = args.includes('--no-open') || process.env.KOBO_TESTER_NO_OPEN === '1';
+const PORT = Number(argValue('--port') || process.env.PORT || 8737);
+
+for (const d of [DATA_DIR, FORMS_DIR, SUBS_DIR]) mkdirSync(d, { recursive: true });
+
+function argValue(name) {
+  const i = args.indexOf(name);
+  return i !== -1 ? args[i + 1] : null;
+}
+
+// ---------------------------------------------------------------------------
+// Config
+// ---------------------------------------------------------------------------
+
+const DEFAULT_CONFIG = { server: 'https://kf.kobotoolbox.org', token: '' };
+
+async function readConfig() {
+  try {
+    return { ...DEFAULT_CONFIG, ...JSON.parse(await fs.readFile(CONFIG_FILE, 'utf8')) };
+  } catch {
+    return { ...DEFAULT_CONFIG };
+  }
+}
+
+async function writeConfig(cfg) {
+  await fs.writeFile(CONFIG_FILE, JSON.stringify(cfg, null, 2), { mode: 0o600 });
+}
+
+function normalizeServer(s) {
+  let url = String(s || '').trim();
+  if (!url) return DEFAULT_CONFIG.server;
+  if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
+  return url.replace(/\/+$/, '');
+}
+
+// ---------------------------------------------------------------------------
+// Kobo API
+// ---------------------------------------------------------------------------
+
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function kobo(cfg, urlPath, { accept = 'application/json', auth } = {}) {
+  if (!cfg.token && !auth) throw new HttpError(401, 'No Kobo API token configured. Open Settings first.');
+  const url = urlPath.startsWith('http') ? urlPath : cfg.server + urlPath;
+  let res;
+  try {
+    res = await fetch(url, {
+      headers: { Accept: accept, Authorization: auth || `Token ${cfg.token}` },
+      redirect: 'follow',
+    });
+  } catch (e) {
+    throw new HttpError(502, `Could not reach ${cfg.server}: ${e.cause?.message || e.message}`);
+  }
+  if (res.status === 401 || res.status === 403) throw new HttpError(401, 'Kobo rejected the credentials (check the server URL and API token).');
+  if (res.status === 404) throw new HttpError(404, `Not found on Kobo: ${urlPath}`);
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    throw new HttpError(502, `Kobo returned HTTP ${res.status}: ${body.slice(0, 300)}`);
+  }
+  return res;
+}
+
+async function listKoboForms(cfg) {
+  const out = [];
+  let next = '/api/v2/assets/?q=asset_type:survey&limit=200&ordering=-date_modified';
+  while (next) {
+    const data = await (await kobo(cfg, next)).json();
+    for (const a of data.results || []) {
+      out.push({
+        uid: a.uid,
+        name: a.name,
+        owner: a.owner__username,
+        dateModified: a.date_modified,
+        deployed: !!a.has_deployment,
+        deploymentActive: !!a.deployment__active,
+        submissions: a.deployment__submission_count ?? null,
+        questions: a.summary?.row_count ?? null,
+      });
+    }
+    next = data.next || null;
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Local storage
+// ---------------------------------------------------------------------------
+
+const SAFE_ID = /^[A-Za-z0-9_.-]+$/;
+
+function assertSafe(id) {
+  if (!SAFE_ID.test(id || '') || id.includes('..')) throw new HttpError(400, `Invalid id: ${id}`);
+  return id;
+}
+
+async function listLocalForms() {
+  const files = await fs.readdir(FORMS_DIR);
+  const forms = [];
+  for (const f of files.filter((x) => x.endsWith('.json'))) {
+    try {
+      const meta = JSON.parse(await fs.readFile(path.join(FORMS_DIR, f), 'utf8'));
+      const subDir = path.join(SUBS_DIR, meta.id);
+      meta.submissionCount = existsSync(subDir) ? (await fs.readdir(subDir)).filter((x) => x.endsWith('.xml')).length : 0;
+      forms.push(meta);
+    } catch {
+      /* ignore broken meta */
+    }
+  }
+  forms.sort((a, b) => String(b.downloadedAt).localeCompare(String(a.downloadedAt)));
+  return forms;
+}
+
+async function saveForm(id, xml, meta) {
+  assertSafe(id);
+  if (!/<(\w+:)?html[\s>]/.test(xml) || !/<(\w+:)?model[\s>]/.test(xml)) {
+    throw new HttpError(422, 'That does not look like an XForm (no <h:html>/<model>).');
+  }
+  const title = /<(?:\w+:)?title>([\s\S]*?)<\/(?:\w+:)?title>/.exec(xml)?.[1]?.trim();
+  const full = { id, title: meta.name || title || id, downloadedAt: new Date().toISOString(), ...meta };
+  await fs.writeFile(path.join(FORMS_DIR, `${id}.xml`), xml);
+  await fs.writeFile(path.join(FORMS_DIR, `${id}.json`), JSON.stringify(full, null, 2));
+  return full;
+}
+
+async function listSubmissions(formId) {
+  const dir = path.join(SUBS_DIR, assertSafe(formId));
+  if (!existsSync(dir)) return [];
+  const files = (await fs.readdir(dir)).filter((x) => x.endsWith('.json'));
+  const subs = [];
+  for (const f of files) {
+    try {
+      const rec = JSON.parse(await fs.readFile(path.join(dir, f), 'utf8'));
+      subs.push({ name: f.replace(/\.json$/, ''), savedAt: rec.savedAt, status: rec.status, instanceId: rec.instanceId, data: rec.data });
+    } catch {
+      /* ignore */
+    }
+  }
+  subs.sort((a, b) => String(b.savedAt).localeCompare(String(a.savedAt)));
+  return subs;
+}
+
+function csvEscape(v) {
+  const s = v == null ? '' : typeof v === 'string' ? v : JSON.stringify(v);
+  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+function toCSV(subs) {
+  const cols = ['_saved_at', '_status'];
+  for (const s of subs) for (const k of Object.keys(s.data || {})) if (!cols.includes(k)) cols.push(k);
+  const rows = [cols.join(',')];
+  for (const s of subs) {
+    const row = cols.map((c) => (c === '_saved_at' ? s.savedAt : c === '_status' ? s.status : s.data?.[c]));
+    rows.push(row.map(csvEscape).join(','));
+  }
+  return '﻿' + rows.join('\r\n') + '\r\n';
+}
+
+// ---------------------------------------------------------------------------
+// HTTP plumbing
+// ---------------------------------------------------------------------------
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.xml': 'application/xml; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+  '.json': 'application/json',
+};
+
+function send(res, status, body, type = 'application/json; charset=utf-8', extra = {}) {
+  const data = typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body);
+  res.writeHead(status, { 'Content-Type': type, 'Cache-Control': 'no-store', ...extra });
+  res.end(data);
+}
+
+async function readBody(req, limit = 20 * 1024 * 1024) {
+  const chunks = [];
+  let size = 0;
+  for await (const c of req) {
+    size += c.length;
+    if (size > limit) throw new HttpError(413, 'Request too large');
+    chunks.push(c);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+async function readJSON(req) {
+  const text = await readBody(req);
+  try {
+    return text ? JSON.parse(text) : {};
+  } catch {
+    throw new HttpError(400, 'Invalid JSON body');
+  }
+}
+
+async function serveStatic(req, res, pathname) {
+  const rel = pathname === '/' ? 'index.html' : decodeURIComponent(pathname.slice(1));
+  const file = path.resolve(PUBLIC_DIR, rel);
+  if (!file.startsWith(PUBLIC_DIR + path.sep)) return send(res, 403, { error: 'Forbidden' });
+  try {
+    const data = await fs.readFile(file);
+    send(res, 200, data, MIME[path.extname(file)] || 'application/octet-stream');
+  } catch {
+    send(res, 404, { error: 'Not found' });
+  }
+}
+
+// Only accept API calls from our own page (blocks other websites from poking the local API).
+function sameOrigin(req) {
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  try {
+    const u = new URL(origin);
+    return (u.hostname === '127.0.0.1' || u.hostname === 'localhost') && Number(u.port) === actualPort;
+  } catch {
+    return false;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Routes
+// ---------------------------------------------------------------------------
+
+const routes = [];
+const route = (method, pattern, handler) => {
+  const keys = [];
+  const re = new RegExp('^' + pattern.replace(/:(\w+)/g, (_, k) => (keys.push(k), '([^/]+)')) + '$');
+  routes.push({ method, re, keys, handler });
+};
+
+route('GET', '/api/config', async () => {
+  const cfg = await readConfig();
+  return { server: cfg.server, hasToken: !!cfg.token, username: cfg.username || '', dataDir: DATA_DIR };
+});
+
+route('POST', '/api/config', async (req) => {
+  const body = await readJSON(req);
+  const cfg = await readConfig();
+  const next = { ...cfg, server: normalizeServer(body.server ?? cfg.server) };
+  if (body.username && body.password) {
+    // Exchange username/password for the account's API token.
+    const basic = 'Basic ' + Buffer.from(`${body.username}:${body.password}`).toString('base64');
+    const data = await (await kobo(next, '/token/?format=json', { auth: basic })).json();
+    if (!data.token) throw new HttpError(502, 'Kobo did not return a token');
+    next.token = data.token;
+  } else if (typeof body.token === 'string' && body.token.trim()) {
+    next.token = body.token.trim();
+  }
+  // Verify the credentials and remember the username.
+  const me = await (await kobo(next, '/me/')).json().catch(() => ({}));
+  next.username = me.username || '';
+  await writeConfig(next);
+  return { server: next.server, hasToken: !!next.token, username: next.username };
+});
+
+route('POST', '/api/logout', async () => {
+  const cfg = await readConfig();
+  await writeConfig({ server: cfg.server, token: '' });
+  return { ok: true };
+});
+
+route('GET', '/api/kobo/forms', async () => listKoboForms(await readConfig()));
+
+route('POST', '/api/kobo/forms/:uid/download', async (req, { uid }) => {
+  assertSafe(uid);
+  const cfg = await readConfig();
+  const asset = await (await kobo(cfg, `/api/v2/assets/${uid}/`)).json();
+  // `.xml` renders the asset's latest version as an XForm (including undeployed drafts).
+  const xml = await (await kobo(cfg, `/api/v2/assets/${uid}.xml`, { accept: 'application/xml,text/xml,*/*' })).text();
+  return saveForm(uid, xml, {
+    source: 'kobo',
+    server: cfg.server,
+    uid,
+    name: asset.name,
+    koboVersion: asset.version_id,
+    deployedVersion: asset.deployed_version_id,
+    dateModified: asset.date_modified,
+  });
+});
+
+route('GET', '/api/forms', () => listLocalForms());
+
+route('POST', '/api/forms/import', async (req) => {
+  const xml = await readBody(req);
+  const name = String(req.headers['x-filename'] || 'imported').replace(/\.[^.]+$/, '');
+  const formId = /<instance>\s*<(\w+)[^>]*\sid="([^"]+)"/.exec(xml)?.[2];
+  const id = 'local-' + (formId || name).replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 80);
+  return saveForm(id, xml, { source: 'file', fileName: req.headers['x-filename'] || '' });
+});
+
+route('POST', '/api/forms/sample', async () => {
+  const xml = await fs.readFile(path.join(PUBLIC_DIR, 'sample-form.xml'), 'utf8');
+  return saveForm('sample', xml, { source: 'sample', name: 'Sample household survey' });
+});
+
+route('GET', '/api/forms/:id', async (req, { id }) => {
+  assertSafe(id);
+  try {
+    const meta = JSON.parse(await fs.readFile(path.join(FORMS_DIR, `${id}.json`), 'utf8'));
+    const xml = await fs.readFile(path.join(FORMS_DIR, `${id}.xml`), 'utf8');
+    return { meta, xml };
+  } catch {
+    throw new HttpError(404, 'Form not found');
+  }
+});
+
+route('DELETE', '/api/forms/:id', async (req, { id }) => {
+  assertSafe(id);
+  await fs.rm(path.join(FORMS_DIR, `${id}.xml`), { force: true });
+  await fs.rm(path.join(FORMS_DIR, `${id}.json`), { force: true });
+  await fs.rm(path.join(SUBS_DIR, id), { recursive: true, force: true });
+  return { ok: true };
+});
+
+route('GET', '/api/forms/:id/submissions', (req, { id }) => listSubmissions(id));
+
+route('GET', '/api/forms/:id/submissions.csv', async (req, { id }) => ({
+  __raw: toCSV(await listSubmissions(id)),
+  type: 'text/csv; charset=utf-8',
+  headers: { 'Content-Disposition': `attachment; filename="${id}-submissions.csv"` },
+}));
+
+route('POST', '/api/forms/:id/submissions', async (req, { id }) => {
+  assertSafe(id);
+  const body = await readJSON(req);
+  if (typeof body.xml !== 'string') throw new HttpError(400, 'Missing xml');
+  const dir = path.join(SUBS_DIR, id);
+  await fs.mkdir(dir, { recursive: true });
+  const name = body.name ? assertSafe(body.name) : new Date().toISOString().replace(/[:.]/g, '-');
+  const rec = { savedAt: new Date().toISOString(), status: body.status || 'complete', instanceId: body.instanceId || '', data: body.data || {} };
+  await fs.writeFile(path.join(dir, `${name}.xml`), body.xml);
+  await fs.writeFile(path.join(dir, `${name}.json`), JSON.stringify(rec, null, 2));
+  return { name, ...rec };
+});
+
+route('GET', '/api/forms/:id/submissions/:name', async (req, { id, name }) => {
+  const dir = path.join(SUBS_DIR, assertSafe(id));
+  assertSafe(name);
+  try {
+    const xml = await fs.readFile(path.join(dir, `${name}.xml`), 'utf8');
+    const rec = JSON.parse(await fs.readFile(path.join(dir, `${name}.json`), 'utf8'));
+    return { name, xml, ...rec };
+  } catch {
+    throw new HttpError(404, 'Submission not found');
+  }
+});
+
+route('DELETE', '/api/forms/:id/submissions/:name', async (req, { id, name }) => {
+  const dir = path.join(SUBS_DIR, assertSafe(id));
+  assertSafe(name);
+  await fs.rm(path.join(dir, `${name}.xml`), { force: true });
+  await fs.rm(path.join(dir, `${name}.json`), { force: true });
+  return { ok: true };
+});
+
+async function handle(req, res) {
+  const url = new URL(req.url, 'http://localhost');
+  const pathname = url.pathname;
+  if (!pathname.startsWith('/api/')) {
+    if (req.method !== 'GET') return send(res, 405, { error: 'Method not allowed' });
+    return serveStatic(req, res, pathname);
+  }
+  if (!sameOrigin(req)) return send(res, 403, { error: 'Cross-origin request refused' });
+  for (const r of routes) {
+    if (r.method !== req.method) continue;
+    const m = r.re.exec(pathname);
+    if (!m) continue;
+    const params = Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(m[i + 1])]));
+    try {
+      const result = await r.handler(req, params);
+      if (result && result.__raw !== undefined) return send(res, 200, result.__raw, result.type, result.headers);
+      return send(res, 200, result ?? {});
+    } catch (e) {
+      const status = e.status || 500;
+      if (status === 500) console.error(e);
+      return send(res, status, { error: e.message });
+    }
+  }
+  send(res, 404, { error: 'Unknown API route' });
+}
+
+// ---------------------------------------------------------------------------
+// Start + open a window
+// ---------------------------------------------------------------------------
+
+let actualPort = PORT;
+
+function openWindow(url) {
+  const tryRun = (cmd, cmdArgs) =>
+    new Promise((resolve) => {
+      try {
+        const p = spawn(cmd, cmdArgs, { detached: true, stdio: 'ignore', windowsHide: true });
+        p.on('error', () => resolve(false));
+        p.on('spawn', () => {
+          p.unref();
+          resolve(true);
+        });
+      } catch {
+        resolve(false);
+      }
+    });
+
+  (async () => {
+    if (process.platform === 'win32') {
+      // Edge's --app mode gives a clean, app-like window; fall back to the default browser.
+      if (await tryRun('cmd', ['/c', 'start', '', 'msedge', `--app=${url}`])) return;
+      await tryRun('cmd', ['/c', 'start', '', url]);
+    } else if (process.platform === 'darwin') {
+      if (await tryRun('open', ['-na', 'Google Chrome', '--args', `--app=${url}`])) return;
+      await tryRun('open', [url]);
+    } else if (existsSync('/proc/sys/fs/binfmt_misc/WSLInterop')) {
+      await tryRun('cmd.exe', ['/c', 'start', '', url]);
+    } else {
+      for (const b of ['google-chrome', 'chromium', 'chromium-browser', 'microsoft-edge']) {
+        if (await tryRun(b, [`--app=${url}`])) return;
+      }
+      await tryRun('xdg-open', [url]);
+    }
+  })();
+}
+
+function listen(port, attemptsLeft = 10) {
+  const server = http.createServer((req, res) => {
+    handle(req, res).catch((e) => {
+      console.error(e);
+      send(res, 500, { error: 'Internal error' });
+    });
+  });
+  server.on('error', (e) => {
+    if (e.code === 'EADDRINUSE' && attemptsLeft > 0) listen(port + 1, attemptsLeft - 1);
+    else {
+      console.error(e.message);
+      process.exit(1);
+    }
+  });
+  server.listen(port, '127.0.0.1', () => {
+    actualPort = port;
+    const url = `http://127.0.0.1:${port}/`;
+    console.log(`Kobo Tester Desktop running at ${url}`);
+    console.log(`Data folder: ${DATA_DIR}`);
+    console.log('Press Ctrl+C to stop.');
+    if (!NO_OPEN) openWindow(url);
+  });
+}
+
+listen(PORT);

@@ -1,0 +1,185 @@
+<?xml version="1.0" encoding="utf-8"?>
+<h:html xmlns="http://www.w3.org/2002/xforms" xmlns:ev="http://www.w3.org/2001/xml-events" xmlns:h="http://www.w3.org/1999/xhtml" xmlns:jr="http://openrosa.org/javarosa" xmlns:odk="http://www.opendatakit.org/xforms" xmlns:orx="http://openrosa.org/xforms" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+  <h:head>
+    <h:title>Sample household survey</h:title>
+    <model odk:xforms-version="1.0.0">
+      <itext>
+        <translation default="true()" lang="English (en)">
+          <text id="/data/consent:label"><value>Does the respondent agree to take part?</value></text>
+          <text id="/data/consent/yes:label"><value>Yes</value></text>
+          <text id="/data/consent/no:label"><value>No</value></text>
+          <text id="/data/hh/name:label"><value>Respondent name</value></text>
+          <text id="/data/hh/age:label"><value>Age of <output value=" /data/hh/name "/></value></text>
+          <text id="/data/hh/age:hint"><value>Must be 18 or older</value></text>
+          <text id="/data/hh/sources:label"><value>Water sources used</value></text>
+          <text id="/data/hh/sources/well:label"><value>Well</value></text>
+          <text id="/data/hh/sources/river:label"><value>River</value></text>
+          <text id="/data/hh/sources/tap:label"><value>Tap</value></text>
+          <text id="/data/hh/state:label"><value>State</value></text>
+          <text id="/data/hh/lga:label"><value>LGA</value></text>
+          <text id="static_instance-states-0"><value>Borno</value></text>
+          <text id="static_instance-states-1"><value>Yobe</value></text>
+          <text id="static_instance-lgas-0"><value>Maiduguri</value></text>
+          <text id="static_instance-lgas-1"><value>Konduga</value></text>
+          <text id="static_instance-lgas-2"><value>Damaturu</value></text>
+          <text id="/data/hh/visit_date:label"><value>Date of visit</value></text>
+          <text id="/data/hh/n_members:label"><value>How many other household members?</value></text>
+          <text id="/data/members:label"><value>Household member</value></text>
+          <text id="/data/members/m_name:label"><value>Member name</value></text>
+          <text id="/data/members/m_age:label"><value>Age of <output value=" ../m_name "/></value></text>
+          <text id="/data/summary:label"><value>Thanks <output value=" /data/hh/name "/>. Total people: <output value=" /data/total "/>, oldest member age: <output value=" /data/oldest "/>. Water: <output value=" jr:choice-name( /data/hh/sources , ' /data/hh/sources ') "/></value></text>
+          <text id="/data/stop:label"><value>The respondent did not consent. Please end the interview.</value></text>
+        </translation>
+        <translation lang="Hausa (ha)">
+          <text id="/data/consent:label"><value>Shin mai amsa ya yarda ya shiga?</value></text>
+          <text id="/data/consent/yes:label"><value>Eh</value></text>
+          <text id="/data/consent/no:label"><value>A'a</value></text>
+          <text id="/data/hh/name:label"><value>Sunan mai amsa</value></text>
+          <text id="/data/hh/age:label"><value>Shekarun <output value=" /data/hh/name "/></value></text>
+          <text id="/data/hh/age:hint"><value>Dole ne ya kai shekara 18</value></text>
+          <text id="/data/hh/sources:label"><value>Hanyoyin samun ruwa</value></text>
+          <text id="/data/hh/sources/well:label"><value>Rijiya</value></text>
+          <text id="/data/hh/sources/river:label"><value>Kogi</value></text>
+          <text id="/data/hh/sources/tap:label"><value>Famfo</value></text>
+          <text id="/data/hh/state:label"><value>Jiha</value></text>
+          <text id="/data/hh/lga:label"><value>Karamar hukuma</value></text>
+          <text id="static_instance-states-0"><value>Borno</value></text>
+          <text id="static_instance-states-1"><value>Yobe</value></text>
+          <text id="static_instance-lgas-0"><value>Maiduguri</value></text>
+          <text id="static_instance-lgas-1"><value>Konduga</value></text>
+          <text id="static_instance-lgas-2"><value>Damaturu</value></text>
+          <text id="/data/hh/visit_date:label"><value>Ranar ziyara</value></text>
+          <text id="/data/hh/n_members:label"><value>Mutane nawa ne a gidan?</value></text>
+          <text id="/data/members:label"><value>Dan gida</value></text>
+          <text id="/data/members/m_name:label"><value>Suna</value></text>
+          <text id="/data/members/m_age:label"><value>Shekarun <output value=" ../m_name "/></value></text>
+          <text id="/data/summary:label"><value>Na gode <output value=" /data/hh/name "/>. Jimla: <output value=" /data/total "/></value></text>
+          <text id="/data/stop:label"><value>Bai yarda ba. Ka gama hira.</value></text>
+        </translation>
+      </itext>
+      <instance>
+        <data id="sample_household" version="2026112501">
+          <start/>
+          <end/>
+          <consent/>
+          <stop/>
+          <hh>
+            <name/>
+            <age/>
+            <sources/>
+            <state/>
+            <lga/>
+            <visit_date/>
+            <n_members/>
+          </hh>
+          <members jr:template="">
+            <m_name/>
+            <m_age/>
+          </members>
+          <members>
+            <m_name/>
+            <m_age/>
+          </members>
+          <total/>
+          <oldest/>
+          <summary/>
+          <meta>
+            <instanceID/>
+          </meta>
+        </data>
+      </instance>
+      <instance id="states">
+        <root>
+          <item><itextId>static_instance-states-0</itextId><name>borno</name></item>
+          <item><itextId>static_instance-states-1</itextId><name>yobe</name></item>
+        </root>
+      </instance>
+      <instance id="lgas">
+        <root>
+          <item><itextId>static_instance-lgas-0</itextId><name>maiduguri</name><state>borno</state></item>
+          <item><itextId>static_instance-lgas-1</itextId><name>konduga</name><state>borno</state></item>
+          <item><itextId>static_instance-lgas-2</itextId><name>damaturu</name><state>yobe</state></item>
+        </root>
+      </instance>
+      <bind jr:preload="timestamp" jr:preloadParams="start" nodeset="/data/start" type="dateTime"/>
+      <bind jr:preload="timestamp" jr:preloadParams="end" nodeset="/data/end" type="dateTime"/>
+      <bind nodeset="/data/consent" required="true()" type="string"/>
+      <bind nodeset="/data/stop" readonly="true()" relevant=" /data/consent  = 'no'" type="string"/>
+      <bind nodeset="/data/hh" relevant=" /data/consent  = 'yes'"/>
+      <bind nodeset="/data/hh/name" required="true()" type="string"/>
+      <bind constraint=". &gt;= 18 and . &lt; 120" jr:constraintMsg="Age must be between 18 and 119" nodeset="/data/hh/age" required="true()" type="int"/>
+      <bind constraint="not(selected(., 'river') and count-selected(.) &gt; 2)" nodeset="/data/hh/sources" required="true()" type="string"/>
+      <bind nodeset="/data/hh/state" required="true()" type="string"/>
+      <bind nodeset="/data/hh/lga" required="true()" type="string"/>
+      <bind constraint=". &lt;= today()" jr:constraintMsg="Date cannot be in the future" nodeset="/data/hh/visit_date" type="date"/>
+      <bind nodeset="/data/hh/n_members" type="int" constraint=". &gt;= 0 and . &lt;= 20"/>
+      <bind nodeset="/data/members" relevant=" /data/consent  = 'yes'"/>
+      <bind nodeset="/data/members/m_name" required="true()" type="string"/>
+      <bind nodeset="/data/members/m_age" type="int" constraint=". &gt;= 0"/>
+      <bind calculate="1 + count( /data/members )" nodeset="/data/total" type="string"/>
+      <bind calculate="max( /data/hh/age  | /data/members/m_age )" nodeset="/data/oldest" type="string"/>
+      <bind nodeset="/data/summary" readonly="true()" relevant=" /data/consent  = 'yes'" type="string"/>
+      <bind jr:preload="uid" nodeset="/data/meta/instanceID" readonly="true()" type="string"/>
+    </model>
+  </h:head>
+  <h:body>
+    <select1 ref="/data/consent">
+      <label ref="jr:itext('/data/consent:label')"/>
+      <item><label ref="jr:itext('/data/consent/yes:label')"/><value>yes</value></item>
+      <item><label ref="jr:itext('/data/consent/no:label')"/><value>no</value></item>
+    </select1>
+    <input ref="/data/stop">
+      <label ref="jr:itext('/data/stop:label')"/>
+    </input>
+    <group ref="/data/hh">
+      <label>Household</label>
+      <input ref="/data/hh/name">
+        <label ref="jr:itext('/data/hh/name:label')"/>
+      </input>
+      <input ref="/data/hh/age">
+        <label ref="jr:itext('/data/hh/age:label')"/>
+        <hint ref="jr:itext('/data/hh/age:hint')"/>
+      </input>
+      <select ref="/data/hh/sources">
+        <label ref="jr:itext('/data/hh/sources:label')"/>
+        <item><label ref="jr:itext('/data/hh/sources/well:label')"/><value>well</value></item>
+        <item><label ref="jr:itext('/data/hh/sources/river:label')"/><value>river</value></item>
+        <item><label ref="jr:itext('/data/hh/sources/tap:label')"/><value>tap</value></item>
+      </select>
+      <select1 ref="/data/hh/state" appearance="minimal">
+        <label ref="jr:itext('/data/hh/state:label')"/>
+        <itemset nodeset="instance('states')/root/item">
+          <value ref="name"/>
+          <label ref="jr:itext(itextId)"/>
+        </itemset>
+      </select1>
+      <select1 ref="/data/hh/lga">
+        <label ref="jr:itext('/data/hh/lga:label')"/>
+        <itemset nodeset="instance('lgas')/root/item[state= current()/../state ]">
+          <value ref="name"/>
+          <label ref="jr:itext(itextId)"/>
+        </itemset>
+      </select1>
+      <input ref="/data/hh/visit_date">
+        <label ref="jr:itext('/data/hh/visit_date:label')"/>
+      </input>
+      <input ref="/data/hh/n_members">
+        <label ref="jr:itext('/data/hh/n_members:label')"/>
+      </input>
+    </group>
+    <group ref="/data/members">
+      <label ref="jr:itext('/data/members:label')"/>
+      <repeat nodeset="/data/members" jr:count=" /data/hh/n_members ">
+        <input ref="/data/members/m_name">
+          <label ref="jr:itext('/data/members/m_name:label')"/>
+        </input>
+        <input ref="/data/members/m_age">
+          <label ref="jr:itext('/data/members/m_age:label')"/>
+        </input>
+      </repeat>
+    </group>
+    <input ref="/data/summary">
+      <label ref="jr:itext('/data/summary:label')"/>
+    </input>
+  </h:body>
+</h:html>

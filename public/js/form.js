@@ -1,0 +1,713 @@
+// XForm model + form session (no DOM dependencies, so it can be unit tested in Node).
+//
+//   const form = new XForm(xmlString);
+//   const session = new FormSession(form);
+//   session.setValue(node, 'abc'); session.recalculate();
+//   session.validateAll(); session.toXML();
+
+import { parseXML, stripWhitespace, serialize, Element } from './xml.js';
+import { evalExpr, toStr, toBool, toNum, formatDate, formatDateTime, parseDate } from './xpath.js';
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+export function genericPath(node) {
+  const names = [];
+  for (let n = node; n && n.type === 'element' && n.name !== '#document'; n = n.parent) names.unshift(n.localName);
+  return '/' + names.join('/');
+}
+
+function normPath(p) {
+  return p
+    ? p
+        .trim()
+        .split('/')
+        .map((s) => s.replace(/^[^:]+:/, ''))
+        .join('/')
+    : p;
+}
+
+function wrapDocument(root) {
+  const doc = new Element('#document');
+  doc.appendChild(root);
+  return doc;
+}
+
+const ITEXT_RE = /^\s*jr:itext\(\s*['"](.*)['"]\s*\)\s*$/;
+
+// Parse a <label>, <hint> or itext <value> element into parts:
+//   { text } | { output: expr } | { itext: id } | { itextExpr: expr }
+function parseLabelParts(el) {
+  if (!el) return null;
+  const ref = el.attr('ref');
+  if (ref) {
+    const m = ITEXT_RE.exec(ref);
+    if (m) return [{ itext: m[1] }];
+    return [{ output: ref }];
+  }
+  const parts = [];
+  for (const c of el.children) {
+    if (c.type === 'text') parts.push({ text: c.value });
+    else if (c.localName === 'output') parts.push({ output: c.attr('value') || c.attr('ref') });
+    else parts.push({ text: c.textContent });
+  }
+  return parts;
+}
+
+// ---------------------------------------------------------------------------
+// XForm: the parsed definition
+// ---------------------------------------------------------------------------
+
+export class XForm {
+  constructor(xmlString) {
+    const html = parseXML(xmlString);
+    if (html.localName !== 'html') throw new Error('Not an XForm: root element should be <h:html>');
+    const head = html.child('head');
+    const body = html.child('body');
+    const model = head?.child('model');
+    if (!model) throw new Error('Not an XForm: no <model> in <h:head>');
+
+    this.title = head.child('title')?.textContent.trim() || 'Untitled form';
+    this.bodyClass = body?.attr('class') || '';
+    this.warnings = [];
+
+    // Instances
+    this.secondaryInstances = {}; // id -> element (document wrapper created per session)
+    this.externalInstances = [];
+    let primary = null;
+    for (const inst of model.childrenNamed('instance')) {
+      const id = inst.attr('id');
+      if (!id && !primary) {
+        primary = inst.elements[0];
+      } else if (id) {
+        if (inst.attr('src')) {
+          this.externalInstances.push({ id, src: inst.attr('src') });
+          this.warnings.push(`External instance "${id}" (${inst.attr('src')}) is not loaded; questions that use it will be empty.`);
+          continue;
+        }
+        if (inst.elements[0]) this.secondaryInstances[id] = stripWhitespace(inst.elements[0]);
+      }
+    }
+    if (!primary) throw new Error('XForm has no primary instance');
+    this.primary = stripWhitespace(primary);
+    this.id = primary.attr('id') || primary.localName;
+    this.version = primary.attr('version') || '';
+
+    // Binds
+    this.binds = new Map();
+    for (const b of model.childrenNamed('bind')) {
+      const nodeset = normPath(b.attr('nodeset') || b.attr('ref'));
+      if (!nodeset) continue;
+      this.binds.set(nodeset, {
+        nodeset,
+        type: (b.attr('type') || 'string').replace(/^xsd:/, ''),
+        relevant: b.attr('relevant'),
+        required: b.attr('required'),
+        constraint: b.attr('constraint'),
+        constraintMsg: b.attr('constraintMsg'),
+        requiredMsg: b.attr('requiredMsg'),
+        readonly: b.attr('readonly'),
+        calculate: b.attr('calculate'),
+        preload: b.attr('preload'),
+        preloadParams: b.attr('preloadParams'),
+      });
+    }
+
+    // Setvalue actions (in model and body)
+    this.setvalues = [];
+    const collectSetvalues = (el) => {
+      for (const c of el.elements) {
+        if (c.localName === 'setvalue') {
+          this.setvalues.push({
+            event: c.attr('event') || '',
+            ref: normPath(c.attr('ref')),
+            value: c.attr('value'),
+            text: c.textContent,
+          });
+        } else collectSetvalues(c);
+      }
+    };
+    collectSetvalues(model);
+    if (body) collectSetvalues(body);
+
+    // Itext
+    this.itext = {}; // lang -> id -> { default, guidance, image, audio, video, ... } as parts
+    this.languages = [];
+    this.defaultLanguage = null;
+    const itext = model.child('itext');
+    if (itext) {
+      for (const tr of itext.childrenNamed('translation')) {
+        const lang = tr.attr('lang') || 'default';
+        this.languages.push(lang);
+        if (tr.attr('default') != null && this.defaultLanguage == null) this.defaultLanguage = lang;
+        const table = (this.itext[lang] = {});
+        for (const t of tr.childrenNamed('text')) {
+          const forms = {};
+          for (const v of t.childrenNamed('value')) forms[v.attr('form') || 'default'] = parseLabelParts(v);
+          table[t.attr('id')] = forms;
+        }
+      }
+    }
+    if (!this.defaultLanguage) this.defaultLanguage = this.languages[0] || null;
+
+    // Body
+    this.repeatPaths = new Set();
+    this.controlsByPath = new Map();
+    this.controls = body ? this.parseControls(body) : [];
+  }
+
+  parseControls(parent) {
+    const out = [];
+    for (const el of parent.elements) {
+      const kind = el.localName;
+      const ref = normPath(el.attr('ref') || el.attr('nodeset') || el.attr('bind'));
+      const base = {
+        kind,
+        ref,
+        appearance: (el.attr('appearance') || '').trim(),
+        label: parseLabelParts(el.child('label')),
+        hint: parseLabelParts(el.child('hint')),
+      };
+      if (kind === 'group') {
+        const repeat = el.child('repeat');
+        if (repeat && el.elements.filter((c) => !['label', 'hint'].includes(c.localName)).length === 1) {
+          // pyxform pattern: <group ref><label/><repeat nodeset>...</repeat></group>
+          out.push(this.parseRepeat(repeat, base.label));
+        } else {
+          out.push({ ...base, children: this.parseControls(el) });
+        }
+      } else if (kind === 'repeat') {
+        out.push(this.parseRepeat(el, base.label));
+      } else if (['input', 'select1', 'select', 'upload', 'range', 'trigger', 'rank', 'textarea', 'secret'].includes(kind)) {
+        const ctl = {
+          ...base,
+          mediatype: el.attr('mediatype'),
+          start: el.attr('start'),
+          end: el.attr('end'),
+          step: el.attr('step'),
+          items: el.childrenNamed('item').map((it) => ({
+            value: it.child('value')?.textContent.trim() ?? '',
+            label: parseLabelParts(it.child('label')),
+          })),
+          itemset: null,
+        };
+        const is = el.child('itemset');
+        if (is) {
+          ctl.itemset = {
+            nodeset: is.attr('nodeset'),
+            valueRef: is.child('value')?.attr('ref') || 'name',
+            labelRef: is.child('label')?.attr('ref') || 'label',
+          };
+        }
+        if (ref) this.controlsByPath.set(ref, ctl);
+        out.push(ctl);
+      }
+      // ignore label/hint/setvalue and unknown elements
+    }
+    return out;
+  }
+
+  parseRepeat(el, label) {
+    const nodeset = normPath(el.attr('nodeset'));
+    this.repeatPaths.add(nodeset);
+    return {
+      kind: 'repeat',
+      ref: nodeset,
+      label,
+      appearance: (el.attr('appearance') || '').trim(),
+      count: el.attr('count'),
+      noAddRemove: el.attr('noAddRemove') === 'true()' || el.attr('noAddRemove') === 'true',
+      children: this.parseControls(el),
+    };
+  }
+
+  bind(path) {
+    return this.binds.get(path) || null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// FormSession: one filling of the form
+// ---------------------------------------------------------------------------
+
+export class FormSession {
+  constructor(form, { now, deviceId = 'kobo-tester-desktop', username = '', language, existingXml } = {}) {
+    this.form = form;
+    this.now = now || (() => new Date());
+    this.deviceId = deviceId;
+    this.username = username;
+    this.language = language || form.defaultLanguage;
+    this.errors = new Map(); // node -> message (only shown after touch/submit)
+
+    // Secondary instances get their own document wrappers (shared, read-only).
+    this.instances = {};
+    for (const [id, el] of Object.entries(form.secondaryInstances)) this.instances[id] = wrapDocument(el.clone());
+
+    // Primary instance + repeat templates
+    const root = form.primary.clone();
+    this.doc = wrapDocument(root);
+    this.root = root;
+    this.templates = new Map();
+    for (const path of form.repeatPaths) {
+      const nodes = this.nodesAt(path);
+      const tmpl = nodes.find((n) => n.attr('template') !== undefined);
+      if (tmpl) {
+        const t = tmpl.clone();
+        for (const k of Object.keys(t.attrs)) if (k.endsWith('template')) delete t.attrs[k];
+        this.templates.set(path, t);
+        tmpl.parent.removeChild(tmpl);
+      } else if (nodes[0]) {
+        this.templates.set(path, nodes[0].clone());
+      }
+    }
+    // Templates of nested repeats live inside outer templates too; strip them.
+    for (const t of this.templates.values()) stripTemplates(t);
+
+    if (existingXml) {
+      this.loadExisting(existingXml);
+    } else {
+      this.applyPreloads('start');
+      this.runSetvalues('odk-instance-first-load', this.root);
+    }
+    this.recalculate();
+  }
+
+  // ---- lookup -------------------------------------------------------------
+
+  nodesAt(path) {
+    const names = path.split('/').filter(Boolean);
+    let nodes = [this.doc];
+    for (const name of names) nodes = nodes.flatMap((n) => n.elements.filter((c) => c.localName === name));
+    return nodes;
+  }
+
+  bindFor(node) {
+    return this.form.bind(genericPath(node));
+  }
+
+  ctx(node) {
+    return {
+      node,
+      current: node,
+      instances: this.instances,
+      now: this.now,
+      choiceName: (value, path) => this.choiceName(value, path, node),
+      itext: (id) => this.itextText(id, node),
+    };
+  }
+
+  eval(expr, node) {
+    return evalExpr(expr, this.ctx(node));
+  }
+
+  safeEval(expr, node, fallback, what) {
+    try {
+      return this.eval(expr, node);
+    } catch (e) {
+      this.reportExprError(e, expr, node, what);
+      return fallback;
+    }
+  }
+
+  reportExprError(e, expr, node, what) {
+    const key = `${genericPath(node)}|${what}|${expr}`;
+    if (!this.exprErrors) this.exprErrors = new Map();
+    if (!this.exprErrors.has(key)) this.exprErrors.set(key, `${genericPath(node)} (${what}): ${e.message}`);
+  }
+
+  // ---- labels -------------------------------------------------------------
+
+  itextForms(id) {
+    const tables = this.form.itext;
+    return tables[this.language]?.[id] || tables[this.form.defaultLanguage]?.[id] || Object.values(tables).find((t) => t[id])?.[id] || null;
+  }
+
+  itextText(id, node, form = 'default') {
+    const forms = this.itextForms(id);
+    if (!forms) return '';
+    const parts = forms[form] || (form === 'default' ? forms.long || forms.short : null);
+    return parts ? this.renderParts(parts, node) : '';
+  }
+
+  // Render label parts into plain text. Outputs are evaluated against `node`.
+  renderParts(parts, node, form = 'default') {
+    if (!parts) return '';
+    let s = '';
+    for (const p of parts) {
+      if (p.text != null) s += p.text;
+      else if (p.itext != null) s += this.itextText(p.itext, node, form);
+      else if (p.output != null) s += toStr(this.safeEval(p.output, node, '', 'output'));
+    }
+    return s;
+  }
+
+  // Media for a label (image/audio/video file names), if the label uses itext.
+  labelMedia(parts) {
+    const out = {};
+    for (const p of parts || []) {
+      if (p.itext == null) continue;
+      const forms = this.itextForms(p.itext) || {};
+      for (const f of ['image', 'big-image', 'audio', 'video']) if (forms[f]) out[f] = forms[f].map((x) => x.text || '').join('').trim();
+    }
+    return out;
+  }
+
+  guidance(parts, node) {
+    for (const p of parts || []) if (p.itext != null) return this.itextText(p.itext, node, 'guidance_hint') || this.itextText(p.itext, node, 'guidance');
+    return '';
+  }
+
+  // ---- choices ------------------------------------------------------------
+
+  choices(control, node) {
+    if (!control.itemset) {
+      return control.items.map((it) => ({ value: it.value, label: this.renderParts(it.label, node) || it.value, labelParts: it.label }));
+    }
+    const { nodeset, valueRef, labelRef } = control.itemset;
+    const items = this.safeEval(nodeset, node, [], 'choice filter');
+    if (!Array.isArray(items)) return [];
+    const out = [];
+    for (const item of items) {
+      const c = { ...this.ctx(item), current: node };
+      let value = '';
+      let label = '';
+      try {
+        value = toStr(evalExpr(valueRef, c));
+        label = toStr(evalExpr(labelRef, c));
+      } catch (e) {
+        this.reportExprError(e, labelRef, node, 'choice label');
+      }
+      out.push({ value, label: label || value });
+    }
+    return out;
+  }
+
+  choiceName(value, path, contextNode) {
+    const control = this.form.controlsByPath.get(normPath(path));
+    if (!control) return value;
+    const node = this.nodesAt(control.ref)[0] || contextNode;
+    const choices = this.choices(control, node);
+    const label = (v) => choices.find((x) => x.value === v)?.label ?? v;
+    // For select_multiple, label every selected value.
+    if (control.kind === 'select') return value.split(/\s+/).filter(Boolean).map(label).join(', ');
+    return label(value);
+  }
+
+  // ---- state --------------------------------------------------------------
+
+  isRelevant(node) {
+    for (let n = node; n && n !== this.doc; n = n.parent) {
+      const b = this.bindFor(n);
+      if (b?.relevant && !toBool(this.safeEval(b.relevant, n, true, 'relevant'))) return false;
+    }
+    return true;
+  }
+
+  relevantExpr(expr, node) {
+    return toBool(this.safeEval(expr, node, true, 'relevant'));
+  }
+
+  isRequired(node) {
+    const b = this.bindFor(node);
+    return !!(b?.required && toBool(this.safeEval(b.required, node, false, 'required')));
+  }
+
+  isReadonly(node) {
+    const b = this.bindFor(node);
+    if (b?.calculate) return true;
+    return !!(b?.readonly && toBool(this.safeEval(b.readonly, node, false, 'readonly')));
+  }
+
+  typeOf(node) {
+    return this.bindFor(node)?.type || 'string';
+  }
+
+  setValue(node, value) {
+    node.value = value;
+    this.recalculate();
+  }
+
+  // Run calculations (several passes so chains settle), repeat counts, etc.
+  recalculate() {
+    for (let pass = 0; pass < 5; pass++) {
+      let changed = this.syncRepeatCounts();
+      for (const node of this.root.descendants()) {
+        const b = this.bindFor(node);
+        if (!b?.calculate || node.elements.length) continue;
+        // Don't regenerate random identifiers on every keystroke.
+        if (node.value !== '' && /\b(uuid|random)\s*\(/.test(b.calculate)) continue;
+        const v = this.safeEval(b.calculate, node, '', 'calculation');
+        const s = this.formatValue(v, b.type);
+        if (s !== node.value) {
+          node.value = s;
+          changed = true;
+        }
+      }
+      if (!changed) break;
+    }
+  }
+
+  formatValue(v, type) {
+    if (v instanceof Date) {
+      if (type === 'date') return formatDate(v);
+      if (type === 'dateTime') return formatDateTime(v);
+      return toStr(v);
+    }
+    if (Array.isArray(v)) return toStr(v);
+    if (typeof v === 'number') {
+      if (Number.isNaN(v) || !Number.isFinite(v)) return '';
+      if (type === 'int') return String(Math.trunc(v));
+      if (type === 'date') return formatDate(new Date(1970, 0, 1 + Math.floor(v)));
+    }
+    if (type === 'boolean' && typeof v === 'boolean') return v ? 'true' : 'false';
+    return toStr(v);
+  }
+
+  syncRepeatCounts() {
+    let changed = false;
+    const walk = (controls, contextNodes) => {
+      for (const c of controls) {
+        if (c.kind === 'repeat') {
+          for (const ctxNode of contextNodes) {
+            const parent = this.repeatParent(c.ref, ctxNode);
+            if (!parent) continue;
+            if (c.count) {
+              const n = Math.max(0, Math.min(200, Math.trunc(toNum(this.safeEval(c.count, parent, 0, 'repeat_count'))) || 0));
+              const current = this.repeatInstances(c.ref, parent);
+              if (current.length !== n) {
+                for (let i = current.length; i < n; i++) this.addRepeat(c.ref, parent, false);
+                for (let i = current.length - 1; i >= n; i--) parent.removeChild(current[i]);
+                changed = true;
+              }
+            }
+            walk(c.children, this.repeatInstances(c.ref, parent));
+          }
+        } else if (c.children) {
+          walk(c.children, contextNodes);
+        }
+      }
+    };
+    walk(this.form.controls, [this.root]);
+    return changed;
+  }
+
+  // The element that holds the repeat instances for `path`, within the context of ctxNode.
+  repeatParent(path, ctxNode) {
+    const parentPath = path.slice(0, path.lastIndexOf('/'));
+    let n = ctxNode;
+    while (n && genericPath(n) !== parentPath && !parentPath.startsWith(genericPath(n) + '/')) n = n.parent;
+    if (!n) return null;
+    if (genericPath(n) === parentPath) return n;
+    const rest = parentPath.slice(genericPath(n).length).split('/').filter(Boolean);
+    for (const name of rest) {
+      n = n.elements.find((e) => e.localName === name);
+      if (!n) return null;
+    }
+    return n;
+  }
+
+  repeatInstances(path, parent) {
+    const name = path.slice(path.lastIndexOf('/') + 1);
+    return parent.elements.filter((e) => e.localName === name);
+  }
+
+  addRepeat(path, parent, recalc = true) {
+    const tmpl = this.templates.get(path);
+    if (!tmpl) throw new Error(`No template for repeat ${path}`);
+    const node = tmpl.clone();
+    const existing = this.repeatInstances(path, parent);
+    if (existing.length) parent.insertAfter(node, existing[existing.length - 1]);
+    else {
+      // Insert in template order relative to siblings: after the previous sibling in the template parent.
+      parent.appendChild(node);
+      this.reorderLike(parent, path);
+    }
+    this.runSetvalues('odk-new-repeat', node);
+    if (recalc) this.recalculate();
+    return node;
+  }
+
+  reorderLike(parent, path) {
+    // Keep element order consistent with the form definition's primary instance.
+    const def = this.form.primary;
+    const parentPath = path.slice(0, path.lastIndexOf('/'));
+    const names = parentPath.split('/').filter(Boolean).slice(1);
+    let d = def;
+    for (const nm of names) d = d?.elements.find((e) => e.localName === nm);
+    if (!d) return;
+    const order = d.elements.map((e) => e.localName);
+    parent.children.sort((a, b) => order.indexOf(a.localName) - order.indexOf(b.localName));
+  }
+
+  removeRepeat(node) {
+    node.parent.removeChild(node);
+    this.recalculate();
+  }
+
+  // ---- preloads & setvalue ------------------------------------------------
+
+  applyPreloads(phase) {
+    for (const node of this.root.descendants()) {
+      const b = this.bindFor(node);
+      if (!b?.preload) continue;
+      const p = b.preload.replace(/^jr:/, '');
+      const params = (b.preloadParams || '').trim();
+      if (p === 'timestamp') {
+        if (params === phase) node.value = formatDateTime(this.now());
+      } else if (phase !== 'start') {
+        continue;
+      } else if (p === 'date' && params === 'today') {
+        node.value = formatDate(this.now());
+      } else if (p === 'property') {
+        const props = { deviceid: this.deviceId, username: this.username, uri_username: this.username };
+        if (params in props) node.value = props[params];
+      } else if (p === 'uid') {
+        node.value = 'uuid:' + (globalThis.crypto?.randomUUID?.() || String(Math.random()).slice(2));
+      }
+    }
+  }
+
+  runSetvalues(event, scope) {
+    for (const sv of this.form.setvalues) {
+      if (!sv.event.split(/\s+/).includes(event)) continue;
+      const targets = this.nodesAt(sv.ref).filter((n) => n === scope || isDescendant(n, scope));
+      for (const t of targets) {
+        const v = sv.value ? this.safeEval(sv.value, t, '', 'setvalue') : sv.text;
+        t.value = this.formatValue(v, this.typeOf(t));
+      }
+    }
+  }
+
+  // ---- validation ---------------------------------------------------------
+
+  validate(node) {
+    if (!this.isRelevant(node)) return null;
+    const b = this.bindFor(node);
+    const v = node.value;
+    if (v.trim() === '') {
+      if (this.isRequired(node)) return b?.requiredMsg ? this.renderMessage(b.requiredMsg, node) : 'This field is required.';
+      return null;
+    }
+    const type = b?.type || 'string';
+    if (type === 'int' && !/^\s*-?\d+\s*$/.test(v)) return 'Please enter a whole number.';
+    if (type === 'decimal' && !/^\s*-?(\d+\.?\d*|\.\d+)\s*$/.test(v)) return 'Please enter a number.';
+    if (type === 'date' && !parseDate(v)) return 'Please enter a valid date (YYYY-MM-DD).';
+    if (b?.constraint && !toBool(this.safeEval(b.constraint, node, true, 'constraint'))) {
+      return b.constraintMsg ? this.renderMessage(b.constraintMsg, node) : 'Value not allowed.';
+    }
+    return null;
+  }
+
+  renderMessage(msg, node) {
+    const m = ITEXT_RE.exec(msg);
+    return m ? this.itextText(m[1], node) || msg : msg;
+  }
+
+  // Validate every question in the form. Returns [{node, path, message}].
+  validateAll() {
+    const errors = [];
+    for (const node of this.root.descendants()) {
+      if (node.elements.length) continue;
+      const msg = this.validate(node);
+      if (msg) errors.push({ node, path: genericPath(node), message: msg });
+    }
+    return errors;
+  }
+
+  // ---- output -------------------------------------------------------------
+
+  finalize() {
+    this.applyPreloads('end');
+    this.recalculate();
+  }
+
+  // Instance XML with non-relevant nodes blanked out (as ODK/Kobo submit it).
+  toXML() {
+    const out = this.root.clone();
+    const walk = (orig, copy) => {
+      if (!this.isRelevant(orig)) {
+        blank(copy);
+        return;
+      }
+      orig.elements.forEach((c, i) => walk(c, copy.elements[i]));
+    };
+    walk(this.root, out);
+    return '<?xml version="1.0" encoding="UTF-8"?>\n' + serialize(out);
+  }
+
+  // Kobo-style JSON: { "group/question": value, "repeat": [ {...}, ... ] }
+  toJSON() {
+    const result = {};
+    const walk = (el, target, prefix) => {
+      for (const c of el.elements) {
+        const path = genericPath(c);
+        const key = prefix ? `${prefix}/${c.localName}` : c.localName;
+        if (this.form.repeatPaths.has(path)) {
+          if (!target[key]) target[key] = [];
+          if (!this.isRelevant(c)) continue;
+          const obj = {};
+          walk(c, obj, key);
+          target[key].push(obj);
+        } else if (c.elements.length) {
+          walk(c, target, key);
+        } else {
+          target[key] = this.isRelevant(c) ? c.value : '';
+        }
+      }
+      // Repeats with zero instances still get an (empty) array.
+      for (const path of this.form.repeatPaths) {
+        if (path.slice(0, path.lastIndexOf('/')) !== genericPath(el)) continue;
+        const key = (prefix ? prefix + '/' : '') + path.slice(path.lastIndexOf('/') + 1);
+        if (!target[key]) target[key] = [];
+      }
+    };
+    walk(this.root, result, '');
+    return result;
+  }
+
+  loadExisting(xml) {
+    const data = stripWhitespace(parseXML(xml));
+    // Copy values onto our tree, creating repeat instances as needed.
+    const copy = (src, dst) => {
+      const counts = {};
+      for (const s of src.elements) {
+        const idx = (counts[s.localName] = (counts[s.localName] || 0) + 1) - 1;
+        let d = dst.elements.filter((e) => e.localName === s.localName)[idx];
+        if (!d) {
+          const path = genericPath(dst) + '/' + s.localName;
+          if (this.templates.has(path)) d = this.addRepeat(path, dst, false);
+          else continue;
+        }
+        if (s.elements.length) copy(s, d);
+        else d.value = s.value;
+      }
+      // Remove extra repeat instances not present in source
+      for (const path of this.form.repeatPaths) {
+        if (path.slice(0, path.lastIndexOf('/')) !== genericPath(dst)) continue;
+        const name = path.slice(path.lastIndexOf('/') + 1);
+        const want = src.elements.filter((e) => e.localName === name).length;
+        const have = dst.elements.filter((e) => e.localName === name);
+        for (let i = have.length - 1; i >= want; i--) dst.removeChild(have[i]);
+      }
+    };
+    copy(data, this.root);
+  }
+}
+
+function blank(el) {
+  if (el.elements.length) el.elements.forEach(blank);
+  else el.value = '';
+}
+
+function stripTemplates(el) {
+  for (const c of [...el.elements]) {
+    if (c.attr('template') !== undefined) el.removeChild(c);
+    else stripTemplates(c);
+  }
+}
+
+function isDescendant(node, ancestor) {
+  for (let n = node.parent; n; n = n.parent) if (n === ancestor) return true;
+  return false;
+}
