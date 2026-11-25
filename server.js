@@ -121,6 +121,99 @@ function assertSafe(id) {
   return id;
 }
 
+const mediaDir = (formId) => path.join(FORMS_DIR, `${assertSafe(formId)}.media`);
+
+// Media file names come from Kobo / the user: allow anything except path tricks.
+function safeFileName(name) {
+  const n = String(name || '').trim();
+  if (!n || n !== path.basename(n) || n.includes('\\') || n.startsWith('.') || /[\x00-\x1f<>:"|?*]/.test(n)) {
+    throw new HttpError(400, `Invalid file name: ${name}`);
+  }
+  return n;
+}
+
+async function listMedia(formId) {
+  const dir = mediaDir(formId);
+  if (!existsSync(dir)) return [];
+  const out = [];
+  for (const f of await fs.readdir(dir)) {
+    if (f.endsWith('.source')) continue;
+    const st = await fs.stat(path.join(dir, f));
+    const source = await fs.readFile(path.join(dir, f + '.source'), 'utf8').catch(() => 'manual');
+    out.push({ filename: f, size: st.size, source: source.trim() });
+  }
+  return out.sort((a, b) => a.filename.localeCompare(b.filename));
+}
+
+async function writeMedia(formId, filename, data, source) {
+  const dir = mediaDir(formId);
+  await fs.mkdir(dir, { recursive: true });
+  const name = safeFileName(filename);
+  await fs.writeFile(path.join(dir, name), data);
+  await fs.writeFile(path.join(dir, name + '.source'), source);
+}
+
+async function paginate(cfg, first) {
+  const out = [];
+  let next = first;
+  while (next) {
+    const data = await (await kobo(cfg, next)).json();
+    out.push(...(data.results || []));
+    next = data.next || null;
+  }
+  return out;
+}
+
+// Download a Kobo form's media (CSV/XML/GeoJSON lookups, images, audio...) and
+// its linked-project ("dynamic data attachment") XML files.
+async function downloadKoboMedia(cfg, uid) {
+  const errors = [];
+  const dir = mediaDir(uid);
+  // Drop files previously fetched from Kobo; keep files the user added by hand.
+  for (const m of await listMedia(uid)) {
+    if (m.source !== 'manual') {
+      await fs.rm(path.join(dir, m.filename), { force: true });
+      await fs.rm(path.join(dir, m.filename + '.source'), { force: true });
+    }
+  }
+
+  let files = [];
+  try {
+    files = await paginate(cfg, `/api/v2/assets/${uid}/files/?file_type=form_media&limit=100`);
+  } catch (e) {
+    errors.push(`Could not list form media: ${e.message}`);
+  }
+  for (const f of files) {
+    const filename = f.metadata?.filename || path.basename(new URL(f.metadata?.redirect_url || f.content, cfg.server).pathname);
+    try {
+      const res = await kobo(cfg, f.content, { accept: '*/*' });
+      await writeMedia(uid, filename, Buffer.from(await res.arrayBuffer()), 'kobo');
+    } catch (e) {
+      errors.push(`${filename}: ${e.message}`);
+    }
+  }
+
+  let paired = [];
+  try {
+    paired = await paginate(cfg, `/api/v2/assets/${uid}/paired-data/?limit=100`);
+  } catch (e) {
+    if (e.status !== 404) errors.push(`Could not list linked projects: ${e.message}`);
+  }
+  for (const p of paired) {
+    let filename = String(p.filename || '').trim();
+    if (!filename) continue;
+    if (!/\.xml$/i.test(filename)) filename += '.xml';
+    try {
+      if (!p.url) throw new Error('no download URL (source project may be deleted)');
+      const res = await kobo(cfg, p.url, { accept: 'application/xml,text/xml,*/*' });
+      await writeMedia(uid, filename, Buffer.from(await res.arrayBuffer()), 'kobo-linked');
+    } catch (e) {
+      errors.push(`${filename} (linked project${p.source__name ? ` "${p.source__name}"` : ''}): ${e.message}`);
+    }
+  }
+  return { media: await listMedia(uid), mediaErrors: errors };
+}
+
 async function listLocalForms() {
   const files = await fs.readdir(FORMS_DIR);
   const forms = [];
@@ -129,6 +222,7 @@ async function listLocalForms() {
       const meta = JSON.parse(await fs.readFile(path.join(FORMS_DIR, f), 'utf8'));
       const subDir = path.join(SUBS_DIR, meta.id);
       meta.submissionCount = existsSync(subDir) ? (await fs.readdir(subDir)).filter((x) => x.endsWith('.xml')).length : 0;
+      meta.mediaCount = (await listMedia(meta.id)).length;
       forms.push(meta);
     } catch {
       /* ignore broken meta */
@@ -196,6 +290,18 @@ const MIME = {
   '.png': 'image/png',
   '.ico': 'image/x-icon',
   '.json': 'application/json',
+  '.csv': 'text/csv; charset=utf-8',
+  '.geojson': 'application/geo+json',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.ogg': 'audio/ogg',
+  '.m4a': 'audio/mp4',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
 };
 
 function send(res, status, body, type = 'application/json; charset=utf-8', extra = {}) {
@@ -298,7 +404,9 @@ route('POST', '/api/kobo/forms/:uid/download', async (req, { uid }) => {
   const asset = await (await kobo(cfg, `/api/v2/assets/${uid}/`)).json();
   // `.xml` renders the asset's latest version as an XForm (including undeployed drafts).
   const xml = await (await kobo(cfg, `/api/v2/assets/${uid}.xml`, { accept: 'application/xml,text/xml,*/*' })).text();
+  const { mediaErrors } = await downloadKoboMedia(cfg, uid);
   return saveForm(uid, xml, {
+    mediaErrors,
     source: 'kobo',
     server: cfg.server,
     uid,
@@ -321,6 +429,8 @@ route('POST', '/api/forms/import', async (req) => {
 
 route('POST', '/api/forms/sample', async () => {
   const xml = await fs.readFile(path.join(PUBLIC_DIR, 'sample-form.xml'), 'utf8');
+  const sampleMedia = path.join(PUBLIC_DIR, 'sample-media');
+  for (const f of await fs.readdir(sampleMedia)) await writeMedia('sample', f, await fs.readFile(path.join(sampleMedia, f)), 'sample');
   return saveForm('sample', xml, { source: 'sample', name: 'Sample household survey' });
 });
 
@@ -329,7 +439,7 @@ route('GET', '/api/forms/:id', async (req, { id }) => {
   try {
     const meta = JSON.parse(await fs.readFile(path.join(FORMS_DIR, `${id}.json`), 'utf8'));
     const xml = await fs.readFile(path.join(FORMS_DIR, `${id}.xml`), 'utf8');
-    return { meta, xml };
+    return { meta, xml, media: await listMedia(id) };
   } catch {
     throw new HttpError(404, 'Form not found');
   }
@@ -340,7 +450,38 @@ route('DELETE', '/api/forms/:id', async (req, { id }) => {
   await fs.rm(path.join(FORMS_DIR, `${id}.xml`), { force: true });
   await fs.rm(path.join(FORMS_DIR, `${id}.json`), { force: true });
   await fs.rm(path.join(SUBS_DIR, id), { recursive: true, force: true });
+  await fs.rm(mediaDir(id), { recursive: true, force: true });
   return { ok: true };
+});
+
+route('GET', '/api/forms/:id/media/:file', async (req, { id, file }) => {
+  const f = path.join(mediaDir(id), safeFileName(file));
+  try {
+    return { __raw: await fs.readFile(f), type: MIME[path.extname(f).toLowerCase()] || 'application/octet-stream' };
+  } catch {
+    throw new HttpError(404, `Media file not found: ${file}`);
+  }
+});
+
+// Add or replace a media file by hand (e.g. for imported XForms, or to try different lookup data).
+route('POST', '/api/forms/:id/media', async (req, { id }) => {
+  const name = safeFileName(decodeURIComponent(req.headers['x-filename'] || ''));
+  const chunks = [];
+  let size = 0;
+  for await (const c of req) {
+    size += c.length;
+    if (size > 200 * 1024 * 1024) throw new HttpError(413, 'File too large');
+    chunks.push(c);
+  }
+  await writeMedia(id, name, Buffer.concat(chunks), 'manual');
+  return listMedia(id);
+});
+
+route('DELETE', '/api/forms/:id/media/:file', async (req, { id, file }) => {
+  const name = safeFileName(file);
+  await fs.rm(path.join(mediaDir(id), name), { force: true });
+  await fs.rm(path.join(mediaDir(id), name + '.source'), { force: true });
+  return listMedia(id);
 });
 
 route('GET', '/api/forms/:id/submissions', (req, { id }) => listSubmissions(id));

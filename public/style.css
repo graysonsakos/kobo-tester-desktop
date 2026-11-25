@@ -115,7 +115,14 @@ td.actions { text-align: right; white-space: nowrap; }
 .q.note .q-label { font-weight: 500; margin: 0; }
 .req { color: var(--danger); }
 .hint { color: var(--muted); font-size: 13px; margin: -2px 0 8px; white-space: pre-wrap; }
-.media-note { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+.media { margin-bottom: 8px; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.media-note { font-size: 12px; color: var(--danger); }
+.label-img { max-width: 100%; max-height: 320px; border-radius: 6px; border: 1px solid var(--border); }
+.choice-img { max-height: 64px; max-width: 120px; border-radius: 4px; }
+.choice .media { margin: 0; }
+.label-audio { width: 100%; max-width: 420px; }
+.label-video { max-width: 100%; max-height: 320px; }
+.media-list td { font-size: 13px; }
 .guidance { font-size: 13px; margin-bottom: 8px; color: var(--muted); }
 .error { color: var(--danger); font-size: 13px; margin-top: 6px; }
 .error:empty { display: none; }

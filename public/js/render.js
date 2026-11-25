@@ -19,8 +19,10 @@ export const h = (tag, attrs = {}, ...children) => {
 let uid = 0;
 
 export class FormRenderer {
-  constructor(session, container, { onChange } = {}) {
+  // mediaUrl(filename) -> URL of a downloaded media file, or null if it isn't available.
+  constructor(session, container, { onChange, mediaUrl } = {}) {
     this.session = session;
+    this.mediaUrl = mediaUrl || (() => null);
     this.container = container;
     this.onChange = onChange || (() => {});
     this.touched = new Set();
@@ -92,11 +94,23 @@ export class FormRenderer {
     return el;
   }
 
-  media(parts) {
-    const m = this.session.labelMedia(parts);
-    const names = Object.entries(m).filter(([, v]) => v);
-    if (!names.length) return null;
-    return h('div', { class: 'media-note' }, names.map(([k, v]) => `${k}: ${v}`).join(' · '), ' (media files are not shown)');
+  media(parts, { small = false, media } = {}) {
+    const m = media || this.session.labelMedia(parts);
+    const out = [];
+    const image = m['image'] || m['big-image'];
+    for (const [kind, file] of [['image', image], ['audio', m.audio], ['video', m.video]]) {
+      if (!file) continue;
+      const url = this.mediaUrl(file);
+      if (!url) {
+        out.push(h('div', { class: 'media-note' }, `Missing ${kind} file: ${file}`));
+      } else if (kind === 'image') {
+        const img = h('img', { src: url, alt: file, class: small ? 'choice-img' : 'label-img', loading: 'lazy' });
+        out.push(m['big-image'] && !small ? h('a', { href: this.mediaUrl(m['big-image']) || url, target: '_blank' }, img) : img);
+      } else {
+        out.push(h(kind, { src: url, controls: true, preload: 'none', class: 'label-' + kind }));
+      }
+    }
+    return out.length ? h('div', { class: 'media' }, out) : null;
   }
 
   renderControls(controls, contextNode) {
@@ -256,7 +270,7 @@ export class FormRenderer {
                 } else set(ch.value);
               },
             });
-            return h('label', { class: 'choice' }, input, h('span', {}, ch.label));
+            return h('label', { class: 'choice' }, input, h('span', {}, ch.label), ch.media && Object.keys(ch.media).length ? this.media(null, { small: true, media: ch.media }) : null);
           }),
           !multi && node.value && !readonly() ? h('button', { type: 'button', class: 'link clear', onclick: () => set('') }, 'Clear') : null,
           choices.length === 0 ? h('div', { class: 'muted' }, c.itemset ? 'No choices (check the choice filter / earlier answers)' : 'No choices') : null,

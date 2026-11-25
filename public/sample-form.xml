@@ -11,7 +11,9 @@
           <text id="/data/hh/name:label"><value>Respondent name</value></text>
           <text id="/data/hh/age:label"><value>Age of <output value=" /data/hh/name "/></value></text>
           <text id="/data/hh/age:hint"><value>Must be 18 or older</value></text>
-          <text id="/data/hh/sources:label"><value>Water sources used</value></text>
+          <text id="/data/hh/sources:label"><value>Water sources used</value><value form="image">jr://images/water.svg</value></text>
+          <text id="/data/hh/facility:label"><value>Nearest health facility</value></text>
+          <text id="/data/hh/facility_note:label"><value>Facility type: <output value=" /data/hh/facility_type "/> (<output value=" /data/hh/facility_beds "/> beds)</value></text>
           <text id="/data/hh/sources/well:label"><value>Well</value></text>
           <text id="/data/hh/sources/river:label"><value>River</value></text>
           <text id="/data/hh/sources/tap:label"><value>Tap</value></text>
@@ -37,7 +39,9 @@
           <text id="/data/hh/name:label"><value>Sunan mai amsa</value></text>
           <text id="/data/hh/age:label"><value>Shekarun <output value=" /data/hh/name "/></value></text>
           <text id="/data/hh/age:hint"><value>Dole ne ya kai shekara 18</value></text>
-          <text id="/data/hh/sources:label"><value>Hanyoyin samun ruwa</value></text>
+          <text id="/data/hh/sources:label"><value>Hanyoyin samun ruwa</value><value form="image">jr://images/water.svg</value></text>
+          <text id="/data/hh/facility:label"><value>Asibiti mafi kusa</value></text>
+          <text id="/data/hh/facility_note:label"><value>Irin asibiti: <output value=" /data/hh/facility_type "/></value></text>
           <text id="/data/hh/sources/well:label"><value>Rijiya</value></text>
           <text id="/data/hh/sources/river:label"><value>Kogi</value></text>
           <text id="/data/hh/sources/tap:label"><value>Famfo</value></text>
@@ -69,6 +73,10 @@
             <sources/>
             <state/>
             <lga/>
+            <facility/>
+            <facility_type/>
+            <facility_beds/>
+            <facility_note/>
             <visit_date/>
             <n_members/>
           </hh>
@@ -94,6 +102,7 @@
           <item><itextId>static_instance-states-1</itextId><name>yobe</name></item>
         </root>
       </instance>
+      <instance id="facilities" src="jr://file-csv/facilities.csv"/>
       <instance id="lgas">
         <root>
           <item><itextId>static_instance-lgas-0</itextId><name>maiduguri</name><state>borno</state></item>
@@ -111,6 +120,10 @@
       <bind constraint="not(selected(., 'river') and count-selected(.) &gt; 2)" nodeset="/data/hh/sources" required="true()" type="string"/>
       <bind nodeset="/data/hh/state" required="true()" type="string"/>
       <bind nodeset="/data/hh/lga" required="true()" type="string"/>
+      <bind nodeset="/data/hh/facility" type="string"/>
+      <bind calculate="pulldata('facilities', 'type', 'name',  /data/hh/facility )" nodeset="/data/hh/facility_type" type="string"/>
+      <bind calculate="pulldata('facilities', 'beds', 'name',  /data/hh/facility )" nodeset="/data/hh/facility_beds" type="string"/>
+      <bind nodeset="/data/hh/facility_note" readonly="true()" relevant=" /data/hh/facility  != ''" type="string"/>
       <bind constraint=". &lt;= today()" jr:constraintMsg="Date cannot be in the future" nodeset="/data/hh/visit_date" type="date"/>
       <bind nodeset="/data/hh/n_members" type="int" constraint=". &gt;= 0 and . &lt;= 20"/>
       <bind nodeset="/data/members" relevant=" /data/consent  = 'yes'"/>
@@ -160,6 +173,16 @@
           <label ref="jr:itext(itextId)"/>
         </itemset>
       </select1>
+      <select1 ref="/data/hh/facility">
+        <label ref="jr:itext('/data/hh/facility:label')"/>
+        <itemset nodeset="instance('facilities')/root/item[lga= current()/../lga ]">
+          <value ref="name"/>
+          <label ref="label"/>
+        </itemset>
+      </select1>
+      <input ref="/data/hh/facility_note">
+        <label ref="jr:itext('/data/hh/facility_note:label')"/>
+      </input>
       <input ref="/data/hh/visit_date">
         <label ref="jr:itext('/data/hh/visit_date:label')"/>
       </input>

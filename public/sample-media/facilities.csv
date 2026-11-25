@@ -1,0 +1,5 @@
+name,label,lga,type,beds
+umth,University of Maiduguri Teaching Hospital,maiduguri,Hospital,500
+gwange_phc,Gwange PHC,maiduguri,Primary health centre,10
+"konduga_gh","Konduga General Hospital, Konduga",konduga,Hospital,80
+damaturu_sh,Damaturu Specialist Hospital,damaturu,Hospital,250

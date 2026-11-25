@@ -3,6 +3,7 @@
 import { XForm, FormSession } from './form.js';
 import { FormRenderer, h } from './render.js';
 import { serialize } from './xml.js';
+import { instanceFromFile, DATA_FILE_RE } from './external.js';
 
 const app = document.getElementById('app');
 const toastEl = document.getElementById('toast');
@@ -119,7 +120,7 @@ async function formsPage() {
         h('tbody', {}, local.map((f) =>
           h('tr', {},
             h('td', {}, h('a', { href: `#/fill/${encodeURIComponent(f.id)}` }, f.title)),
-            h('td', {}, h('span', { class: 'badge' + (f.source === 'kobo' ? '' : ' grey') }, f.source === 'kobo' ? 'Kobo' : f.source === 'sample' ? 'Sample' : 'File')),
+            h('td', {}, h('span', { class: 'badge' + (f.source === 'kobo' ? '' : ' grey') }, f.source === 'kobo' ? 'Kobo' : f.source === 'sample' ? 'Sample' : 'File'), f.mediaCount ? h('span', { class: 'muted', style: 'font-size:12px' }, ` + ${f.mediaCount} media`) : null),
             h('td', { class: 'muted' }, fmtDate(f.downloadedAt)),
             h('td', {}, h('a', { href: `#/subs/${encodeURIComponent(f.id)}` }, String(f.submissionCount))),
             h('td', { class: 'actions' },
@@ -276,7 +277,7 @@ async function settingsPage() {
 // ---------------------------------------------------------------------------
 
 async function fillPage(formId, subName) {
-  const { meta, xml } = await api(`/api/forms/${encodeURIComponent(formId)}`);
+  const { meta, xml, media = [] } = await api(`/api/forms/${encodeURIComponent(formId)}`);
   let existing = null;
   if (subName) existing = await api(`/api/forms/${encodeURIComponent(formId)}/submissions/${encodeURIComponent(subName)}`);
 
@@ -288,8 +289,41 @@ async function fillPage(formId, subName) {
     return;
   }
 
+  // Load data files from the form media as secondary instances (select_one_from_file, pulldata, linked projects).
+  const mediaNames = new Set(media.map((m) => m.filename));
+  const mediaUrl = (file) => (mediaNames.has(file) ? `/api/forms/${encodeURIComponent(formId)}/media/${encodeURIComponent(file)}` : null);
+  const missingFiles = [];
+  const fileWarnings = [];
+  const externalData = {};
+  const parsed = {};
+  await Promise.all(
+    media
+      .filter((m) => DATA_FILE_RE.test(m.filename))
+      .map(async (m) => {
+        try {
+          const text = await (await fetch(mediaUrl(m.filename))).text();
+          parsed[m.filename] = instanceFromFile(m.filename, text);
+        } catch (e) {
+          fileWarnings.push(`Could not read ${m.filename}: ${e.message}`);
+        }
+      })
+  );
+  for (const ext of form.externalInstances) {
+    if (parsed[ext.filename]) externalData[ext.id] = parsed[ext.filename].clone();
+    else if (!mediaNames.has(ext.filename)) missingFiles.push(ext.filename || ext.src);
+  }
+  // Undeclared data files are still reachable by base name (pulldata('name', ...)).
+  for (const [file, root] of Object.entries(parsed)) {
+    const base = file.replace(/\.[^.]+$/, '');
+    if (!(base in externalData)) externalData[base] = root.clone();
+  }
+  for (const m of xml.matchAll(/pulldata\s*\(\s*['"]([^'"]+)['"]/g)) {
+    const file = m[1].endsWith('.csv') ? m[1] : `${m[1]}.csv`;
+    if (!mediaNames.has(file) && !missingFiles.includes(file)) missingFiles.push(file);
+  }
+
   const prefs = JSON.parse(localStorage.getItem('fillPrefs') || '{}');
-  const session = new FormSession(form, { language: prefs.lang?.[formId], username: config.username, existingXml: existing?.xml });
+  const session = new FormSession(form, { language: prefs.lang?.[formId], username: config.username, existingXml: existing?.xml, externalData });
   let dirty = false;
 
   const body = h('div', { class: 'form-body' });
@@ -332,7 +366,24 @@ async function fillPage(formId, subName) {
   if (meta.source === 'kobo' && meta.koboVersion && meta.deployedVersion && meta.koboVersion !== meta.deployedVersion) {
     warnings.unshift('This is the latest draft from Kobo, which has changes that are not deployed yet.');
   }
-  const warnBox = warnings.length ? h('div', { class: 'warnings' }, warnings.map((w) => h('div', {}, w))) : null;
+  warnings.push(...fileWarnings);
+  for (const e of meta.mediaErrors || []) warnings.push(`Media download problem — ${e}`);
+  const uploadMedia = (file, expectedName) => async () => {
+    if (!file) return;
+    const name = expectedName || file.name;
+    await api(`/api/forms/${encodeURIComponent(formId)}/media`, { method: 'POST', raw: file, headers: { 'X-Filename': encodeURIComponent(name) } });
+    toast(`Added ${name}`);
+    route();
+  };
+  const filePicker = (label, expectedName) => {
+    const input = h('input', { type: 'file', hidden: true, onchange: (e) => uploadMedia(e.target.files[0], expectedName)().catch((err) => toast(err.message, { error: true })) });
+    return h('span', {}, input, h('button', { type: 'button', class: 'link', onclick: () => input.click() }, label));
+  };
+  const warnItems = [
+    ...missingFiles.map((f) => h('div', {}, `Missing media file `, h('code', {}, f), ` — questions that use it will be empty. `, filePicker('Upload it', f))),
+    ...warnings.map((w) => h('div', {}, w)),
+  ];
+  const warnBox = warnItems.length ? h('div', { class: 'warnings' }, warnItems) : null;
 
   const save = async (status) => {
     if (status === 'complete') {
@@ -398,6 +449,20 @@ async function fillPage(formId, subName) {
           : h('div', { class: 'muted' }, 'All relevant questions are valid.'),
         exprErrors.length ? h('h3', { class: 'bad' }, `Expression errors (${exprErrors.length})`) : null,
         exprErrors.length ? h('ul', { class: 'bad' }, exprErrors.map((m) => h('li', {}, m))) : null,
+        h('h3', {}, `Media files (${media.length})`),
+        media.length
+          ? h('table', { class: 'media-list' }, h('tbody', {}, media.map((m) =>
+              h('tr', {},
+                h('td', {}, h('a', { href: mediaUrl(m.filename), target: '_blank' }, m.filename)),
+                h('td', { class: 'muted' }, m.source === 'kobo-linked' ? 'linked project' : m.source === 'manual' ? 'added here' : m.source),
+                h('td', { class: 'muted' }, DATA_FILE_RE.test(m.filename) && parsed[m.filename] ? `${parsed[m.filename].elements.length} rows` : `${Math.ceil(m.size / 1024)} KB`),
+                h('td', { class: 'actions' }, m.source === 'manual' ? h('button', { class: 'link danger', onclick: async () => {
+                  if (!confirm(`Remove ${m.filename}?`)) return;
+                  await api(`/api/forms/${encodeURIComponent(formId)}/media/${encodeURIComponent(m.filename)}`, { method: 'DELETE' });
+                  route();
+                } }, 'Remove') : null)))))
+          : h('div', { class: 'muted' }, 'This form has no media files.'),
+        h('div', { style: 'margin-top:6px' }, filePicker('+ Add or replace a media file')),
         h('h3', {}, 'Live instance XML'),
         h('pre', {}, serialize(session.root)),
         h('h3', {}, 'Form'),
@@ -407,6 +472,7 @@ async function fillPage(formId, subName) {
   };
 
   const renderer = new FormRenderer(session, formEl, {
+    mediaUrl,
     onChange: () => {
       drawDebug();
     },

@@ -6,7 +6,8 @@
 //   session.validateAll(); session.toXML();
 
 import { parseXML, stripWhitespace, serialize, Element } from './xml.js';
-import { evalExpr, toStr, toBool, toNum, formatDate, formatDateTime, parseDate } from './xpath.js';
+import { evalExpr, compile, toStr, toBool, toNum, formatDate, formatDateTime, parseDate } from './xpath.js';
+import { fileNameFromSrc } from './external.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -82,8 +83,8 @@ export class XForm {
         primary = inst.elements[0];
       } else if (id) {
         if (inst.attr('src')) {
-          this.externalInstances.push({ id, src: inst.attr('src') });
-          this.warnings.push(`External instance "${id}" (${inst.attr('src')}) is not loaded; questions that use it will be empty.`);
+          // Loaded from the form's media files (see FormSession `externalData`).
+          this.externalInstances.push({ id, src: inst.attr('src'), filename: fileNameFromSrc(inst.attr('src')) });
           continue;
         }
         if (inst.elements[0]) this.secondaryInstances[id] = stripWhitespace(inst.elements[0]);
@@ -232,7 +233,8 @@ export class XForm {
 // ---------------------------------------------------------------------------
 
 export class FormSession {
-  constructor(form, { now, deviceId = 'kobo-tester-desktop', username = '', language, existingXml } = {}) {
+  // externalData: { instanceIdOrFileBaseName: rootElement } built from media files (external.js).
+  constructor(form, { now, deviceId = 'kobo-tester-desktop', username = '', language, existingXml, externalData = {} } = {}) {
     this.form = form;
     this.now = now || (() => new Date());
     this.deviceId = deviceId;
@@ -242,6 +244,7 @@ export class FormSession {
 
     // Secondary instances get their own document wrappers (shared, read-only).
     this.instances = {};
+    for (const [id, el] of Object.entries(externalData)) this.instances[id] = wrapDocument(el);
     for (const [id, el] of Object.entries(form.secondaryInstances)) this.instances[id] = wrapDocument(el.clone());
 
     // Primary instance + repeat templates
@@ -294,7 +297,17 @@ export class FormSession {
       now: this.now,
       choiceName: (value, path) => this.choiceName(value, path, node),
       itext: (id) => this.itextText(id, node),
+      pulldata: (...args) => this.pulldata(...args),
     };
+  }
+
+  // pulldata('file', 'column', 'key_column', key): looks the key up in a CSV loaded from the form media.
+  pulldata(instanceId, column, keyColumn, key) {
+    const inst = this.instances[instanceId] || this.instances[instanceId.replace(/\.csv$/i, '')];
+    if (!inst) throw new Error(`pulldata: no media file "${instanceId}.csv"`);
+    const items = inst.elements[0]?.elements || [];
+    const hit = items.find((it) => it.child(keyColumn)?.value === key);
+    return hit?.child(column)?.value ?? '';
   }
 
   eval(expr, node) {
@@ -348,7 +361,11 @@ export class FormSession {
     for (const p of parts || []) {
       if (p.itext == null) continue;
       const forms = this.itextForms(p.itext) || {};
-      for (const f of ['image', 'big-image', 'audio', 'video']) if (forms[f]) out[f] = forms[f].map((x) => x.text || '').join('').trim();
+      for (const f of ['image', 'big-image', 'audio', 'video']) {
+        if (!forms[f]) continue;
+        const src = forms[f].map((x) => x.text || '').join('').trim();
+        if (src) out[f] = fileNameFromSrc(src) || src;
+      }
     }
     return out;
   }
@@ -362,7 +379,7 @@ export class FormSession {
 
   choices(control, node) {
     if (!control.itemset) {
-      return control.items.map((it) => ({ value: it.value, label: this.renderParts(it.label, node) || it.value, labelParts: it.label }));
+      return control.items.map((it) => ({ value: it.value, label: this.renderParts(it.label, node) || it.value, media: this.labelMedia(it.label) }));
     }
     const { nodeset, valueRef, labelRef } = control.itemset;
     const items = this.safeEval(nodeset, node, [], 'choice filter');
@@ -372,15 +389,27 @@ export class FormSession {
       const c = { ...this.ctx(item), current: node };
       let value = '';
       let label = '';
-      try {
-        value = toStr(evalExpr(valueRef, c));
-        label = toStr(evalExpr(labelRef, c));
-      } catch (e) {
-        this.reportExprError(e, labelRef, node, 'choice label');
-      }
+      value = this.itemField(item, valueRef, c, node);
+      label = this.itemField(item, labelRef, c, node);
       out.push({ value, label: label || value });
     }
     return out;
+  }
+
+  // Evaluate an itemset value/label ref; fall back to a plain child lookup for column
+  // names that aren't valid XPath (e.g. "label::English (en)" from external CSVs).
+  itemField(item, ref, ctx, node) {
+    try {
+      compile(ref);
+    } catch {
+      return item.elements.find((e) => e.name === ref)?.value ?? '';
+    }
+    try {
+      return toStr(evalExpr(ref, ctx));
+    } catch (e) {
+      this.reportExprError(e, ref, node, 'choice');
+      return '';
+    }
   }
 
   choiceName(value, path, contextNode) {

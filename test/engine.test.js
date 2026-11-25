@@ -4,6 +4,9 @@ import { readFileSync } from 'node:fs';
 import { parseXML, stripWhitespace } from '../public/js/xml.js';
 import { evalExpr, toStr } from '../public/js/xpath.js';
 import { XForm, FormSession } from '../public/js/form.js';
+import { csvToInstance } from '../public/js/external.js';
+
+const ext = () => ({ facilities: csvToInstance(readFileSync(new URL('../public/sample-media/facilities.csv', import.meta.url), 'utf8')) });
 
 const sampleXml = readFileSync(new URL('../public/sample-form.xml', import.meta.url), 'utf8');
 const fixedNow = () => new Date(2026, 10, 25, 10, 30, 0);
@@ -83,7 +86,7 @@ test('form: parses sample form', () => {
 
 test('form session: relevance, labels, choice filters, repeats, validation', () => {
   const form = new XForm(sampleXml);
-  const s = new FormSession(form, { now: fixedNow });
+  const s = new FormSession(form, { now: fixedNow, externalData: ext() });
   const at = (p) => s.nodesAt(p)[0];
 
   // template removed; jr:count empty → no repeat instances
@@ -162,7 +165,7 @@ test('form session: relevance, labels, choice filters, repeats, validation', () 
 
 test('form session: output blanks non-relevant values', () => {
   const form = new XForm(sampleXml);
-  const s = new FormSession(form, { now: fixedNow });
+  const s = new FormSession(form, { now: fixedNow, externalData: ext() });
   const at = (p) => s.nodesAt(p)[0];
   s.setValue(at('/data/consent'), 'yes');
   s.setValue(at('/data/hh/name'), 'Amina');
@@ -179,7 +182,7 @@ test('form session: output blanks non-relevant values', () => {
   s.setValue(at('/data/consent'), 'yes');
   s.setValue(at('/data/hh/n_members'), '2');
   s.nodesAt('/data/members')[1].child('m_name').value = 'Zara';
-  const again = new FormSession(form, { now: fixedNow, existingXml: s.toXML() });
+  const again = new FormSession(form, { now: fixedNow, externalData: ext(), existingXml: s.toXML() });
   assert.equal(again.nodesAt('/data/members').length, 2);
   assert.equal(again.nodesAt('/data/members')[1].child('m_name').value, 'Zara');
   assert.equal(again.nodesAt('/data/hh/name')[0].value, 'Amina');
