@@ -2,7 +2,7 @@
 
 A small desktop app for **testing KoboToolbox forms on your computer**. Pull forms from your Kobo account, fill them in locally, and check that skip logic, constraints, calculations, choice filters and repeats behave the way you expect. Nothing gets submitted to Kobo, so your real data stays clean.
 
-Good for very large forms that run up against limits of KoboToolBox's Enketo online tester. Also, allows you test page displays as enumerators would see them in KoboCollect. Save progress to allow for testing scenarios. 
+Good for very large forms that run up against limits of KoboToolBox's Enketo online tester. Also, allows you test page displays as enumerators would see them in KoboCollect. Save progress to allow for testing scenarios as you update form. 
 
 ## Features
 
