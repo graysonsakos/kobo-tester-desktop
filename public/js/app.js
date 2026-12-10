@@ -5,6 +5,7 @@ import { FormRenderer, h } from './render.js';
 import { serialize } from './xml.js';
 import { instanceFromFile, DATA_FILE_RE } from './external.js';
 import { captureScenario, applyScenario, formSections, sectionStats, describeReport, summarizeScenario } from './scenario.js';
+import { syntheticPage } from './synthetic.js';
 
 const app = document.getElementById('app');
 const toastEl = document.getElementById('toast');
@@ -73,7 +74,18 @@ const routes = [
   [/^#\/settings$/, settingsPage],
   [/^#\/fill\/([^/]+)(?:\/([^/]+))?$/, fillPage],
   [/^#\/subs\/([^/]+)$/, submissionsPage],
+  [/^#\/synth\/([^/]+)(?:\/([^/]+))?$/, (formId, runId) => syntheticPage(formId, runId, synthDeps())],
 ];
+
+// What the synthetic data page (synthetic.js) uses from the app shell.
+const synthDeps = () => ({
+  api, h, page, toast, busy, fmtDate, loadForm, route, config,
+  // Show a synthetic interview's answers in the form, as a new unsaved entry.
+  openInForm: (formId, { name, xml }) => {
+    pendingScenario = { name, xml, target: formId };
+    location.hash = `#/fill/${encodeURIComponent(formId)}`;
+  },
+});
 
 let currentHash = location.hash;
 async function route() {
@@ -128,6 +140,7 @@ async function formsPage() {
             h('td', {}, h('a', { href: `#/subs/${encodeURIComponent(f.id)}` }, String(f.submissionCount))),
             h('td', { class: 'actions' },
               h('button', { class: 'small', onclick: () => (location.hash = `#/fill/${encodeURIComponent(f.id)}`) }, 'Fill'),
+              h('button', { class: 'small secondary', title: 'Fill the form automatically many times (AI agent or brute force) and export a Kobo-style CSV', onclick: () => (location.hash = `#/synth/${encodeURIComponent(f.id)}`) }, 'Synthetic data'),
               f.source === 'kobo'
                 ? h('button', { class: 'link', title: 'Download the latest version from Kobo', onclick: (e) => busy(e.target, async () => { await api(`/api/kobo/forms/${f.uid}/download`, { method: 'POST' }); toast('Updated from Kobo'); route(); }) }, 'Refresh')
                 : null,
@@ -266,6 +279,7 @@ async function settingsPage() {
       h('label', { class: 'field' }, h('span', {}, 'Username'), user),
       h('label', { class: 'field' }, h('span', {}, 'Password'), pass),
       h('button', { onclick: (e) => save({ server: serverValue(), username: user.value, password: pass.value })(e) }, 'Log in')),
+    await aiSettingsPanel(),
     h('div', { class: 'panel' },
       h('h2', {}, 'This computer'),
       h('p', { style: 'margin-top:0' }, 'Forms, test entries and your token are stored in ', h('code', {}, config.dataDir), '.'),
@@ -276,29 +290,168 @@ async function settingsPage() {
   );
 }
 
+// AI agent used for synthetic data: Claude, OpenAI, Gemini, any OpenAI-compatible API, or Ollama.
+const AI_PROVIDERS = [
+  ['anthropic', 'Claude (Anthropic API)'],
+  ['openai', 'OpenAI'],
+  ['gemini', 'Google Gemini'],
+  ['compatible', 'Other OpenAI-compatible API (OpenRouter, Groq, Mistral, Azure, LM Studio…)'],
+  ['ollama', 'Local model with Ollama (nothing leaves this computer)'],
+];
+
+async function aiSettingsPanel() {
+  let ai = await api('/api/ai/config').catch(() => null);
+  if (!ai) return null;
+  const panel = h('div', { class: 'panel' });
+  let shown = ai.provider; // provider whose settings are on screen
+  const modelLists = {}; // provider -> models found by "List models" (kept across redraws)
+
+  const draw = () => {
+    const provider = h('select', {}, AI_PROVIDERS.map(([v, l]) => h('option', { value: v, selected: v === shown }, l)));
+    provider.addEventListener('change', () => {
+      shown = provider.value;
+      draw();
+    });
+    const p = shown;
+    const fields = {}; // name -> input, sent to /api/ai/config
+    const keyInput = (placeholder) => {
+      const k = ai.keys?.[p] || {};
+      return (fields.key = h('input', {
+        type: 'password',
+        autocomplete: 'off',
+        placeholder: k.saved ? '•••••••• (saved — leave blank to keep)' : k.env ? `Using ${k.env} from the environment` : placeholder,
+      }));
+    };
+    const listId = `models-${p}`;
+    const models = modelLists[p] || [];
+    const datalist = h('datalist', { id: listId }, models.map((m) => h('option', { value: m })));
+    // A text box (any model name can be typed) plus, once models are listed, a drop-down of all
+    // of them: a datalist alone only suggests names matching what is already typed.
+    const withPicker = (input, { blank } = {}) => {
+      if (!models.length) return input;
+      const pick = h('select', { 'aria-label': 'Pick a listed model' },
+        h('option', { value: '', selected: true, disabled: true }, `Pick from ${models.length} listed models…`),
+        blank ? h('option', { value: '\u0000' }, blank) : null,
+        models.map((m) => h('option', { value: m }, m)));
+      pick.addEventListener('change', () => {
+        input.value = pick.value === '\u0000' ? '' : pick.value;
+        pick.value = '';
+      });
+      return h('div', { class: 'model-pick' }, input, pick);
+    };
+    const modelInput = (name, placeholder) => withPicker((fields[name] = h('input', { type: 'text', value: ai[name] || '', list: listId, placeholder })));
+    const note = (...c) => h('p', { class: 'muted small', style: 'margin-top:-6px' }, ...c);
+    const save = async () => {
+      const body = { provider: provider.value };
+      for (const [name, el] of Object.entries(fields)) if (name !== 'key') body[name] = el.value;
+      if (fields.key?.value.trim()) body.keys = { [p]: fields.key.value.trim() };
+      ai = await api('/api/ai/config', { method: 'POST', body });
+      shown = ai.provider;
+    };
+    const listBtn = h('button', { class: 'link', onclick: (e) => busy(e.target, async () => {
+      await save();
+      const list = await api(`/api/ai/models?provider=${p}`);
+      modelLists[p] = list;
+      toast(list.length ? `${list.length} model${list.length === 1 ? '' : 's'} found — pick one from the drop-down next to the Model box` : 'No models found', { ms: 5000 });
+      draw();
+    }) }, 'List models');
+
+    let box;
+    if (p === 'anthropic') {
+      box = h('div', {},
+        h('label', { class: 'field' }, h('span', {}, 'API key'), keyInput('sk-ant-…')),
+        note('Create one at console.anthropic.com › API keys.'),
+        h('div', { class: 'synth-grid' },
+          h('label', { class: 'field' }, h('span', {}, 'Model'), modelInput('model', 'claude-opus-5-5'), datalist),
+          h('label', { class: 'field' }, h('span', {}, 'Effort'), (fields.effort = h('select', {}, ['low', 'medium', 'high', 'xhigh', 'max'].map((e) => h('option', { value: e, selected: e === ai.effort }, e)))))),
+        note('Low effort is usually enough for filling in answers; planning the interviews uses at least medium. ', listBtn));
+    } else if (p === 'openai') {
+      box = h('div', {},
+        h('label', { class: 'field' }, h('span', {}, 'API key'), keyInput('sk-…')),
+        note('Create one at platform.openai.com › API keys.'),
+        h('label', { class: 'field' }, h('span', {}, 'Model'), modelInput('openaiModel', 'click “List models” to see what your key can use'), datalist),
+        note('The model must support structured outputs (JSON schema). ', listBtn));
+    } else if (p === 'gemini') {
+      box = h('div', {},
+        h('label', { class: 'field' }, h('span', {}, 'API key'), keyInput('AIza…')),
+        note('Create one at aistudio.google.com › Get API key.'),
+        h('label', { class: 'field' }, h('span', {}, 'Model'), modelInput('geminiModel', 'click “List models” to see what your key can use'), datalist),
+        note(listBtn));
+    } else if (p === 'compatible') {
+      box = h('div', {},
+        h('div', { class: 'synth-grid' },
+          h('label', { class: 'field' }, h('span', {}, 'Name (optional)'), (fields.compatName = h('input', { type: 'text', value: ai.compatName || '', placeholder: 'e.g. OpenRouter' }))),
+          h('label', { class: 'field', style: 'grid-column: span 2' }, h('span', {}, 'API base URL'), (fields.compatUrl = h('input', { type: 'text', value: ai.compatUrl || '', placeholder: 'https://openrouter.ai/api/v1' })))),
+        note('The URL that ends where ', h('code', {}, '/chat/completions'), ' would follow, e.g. ', h('code', {}, 'https://openrouter.ai/api/v1'), ', ', h('code', {}, 'https://api.groq.com/openai/v1'), ', ', h('code', {}, 'https://api.mistral.ai/v1'), ', ', h('code', {}, 'https://YOUR-RESOURCE.openai.azure.com/openai/v1'), ' or ', h('code', {}, 'http://localhost:1234/v1'), ' (LM Studio).'),
+        h('label', { class: 'field' }, h('span', {}, 'API key (if the service needs one)'), keyInput('key')),
+        h('label', { class: 'field' }, h('span', {}, 'Model'), modelInput('compatModel', 'model name, as the service spells it'), datalist),
+        note('If the service doesn’t support JSON-schema output, Kobo Tester falls back to plain JSON mode. ', listBtn));
+    } else {
+      box = h('div', {},
+        h('div', { class: 'synth-grid' },
+          h('label', { class: 'field' }, h('span', {}, 'Ollama URL'), (fields.ollamaUrl = h('input', { type: 'text', value: ai.ollamaUrl }))),
+          h('label', { class: 'field' }, h('span', {}, 'Model'), modelInput('ollamaModel', 'e.g. qwen3:14b'), datalist),
+          h('label', { class: 'field' }, h('span', {}, 'Context window (tokens)'), (fields.numCtx = h('input', { type: 'number', min: '2048', step: '1024', value: String(ai.numCtx) })))),
+        note('Install Ollama from ollama.com and pull a model (e.g. ', h('code', {}, 'ollama pull qwen3:14b'), '). Smaller models are faster but follow the form less reliably. ', listBtn));
+    }
+
+    // Planning (the interview briefs, household lists and roster mapping) can use a stronger model.
+    fields.planModel = h('input', { type: 'text', value: ai.planModels?.[p] || '', list: listId, placeholder: 'blank = same as the model above' });
+    const planBox = h('div', {},
+      h('div', { class: 'synth-grid' },
+        h('label', { class: 'field', style: 'grid-column: span 2' }, h('span', {}, 'Planning model (optional)'), withPicker(fields.planModel, { blank: 'Same as the model above' })),
+        p === 'anthropic'
+          ? h('label', { class: 'field' }, h('span', {}, 'Planning effort'),
+              (fields.planEffort = h('select', {}, [['', 'automatic'], ...['low', 'medium', 'high', 'xhigh', 'max'].map((e) => [e, e])].map(([v, l]) => h('option', { value: v, selected: v === (ai.planEffort || '') }, l)))))
+          : null),
+      note('Used once per run to plan the interviews (who each respondent is, the household members, which roster questions to fill from the plan); the model above then fills in each interview, turn by turn. Planning is a small share of a run’s requests, so a stronger model here costs little and gives better-matched, more varied briefs, while a faster model above keeps long interviews quick and cheap.',
+        p === 'anthropic' ? ' Automatic effort is the interview effort, but at least medium.' : ''));
+
+    const k = ai.keys?.[p];
+    const st = ai.status;
+    panel.replaceChildren(
+      h('h2', {}, 'AI agent (synthetic data)'),
+      h('p', { class: 'muted', style: 'margin-top:0;font-size:13px' },
+        'Used by Synthetic data to play survey respondents. Brute-force runs don’t need it. Keys are kept in your Kobo Tester config file and only sent to the provider they belong to.'),
+      h('p', { style: 'font-size:14px' }, 'In use: ', h('strong', {}, st.label), st.ready ? ' ✓' : h('span', { class: 'bad' }, ` (${st.problem})`)),
+      h('label', { class: 'field' }, h('span', {}, 'Provider'), provider),
+      box,
+      planBox,
+      h('div', { class: 'row' },
+        h('button', { onclick: (e) => busy(e.target, async () => { await save(); toast('AI settings saved'); draw(); }) }, 'Save'),
+        h('button', { class: 'secondary', onclick: (e) => busy(e.target, async () => {
+          await save();
+          draw();
+          const r = await api('/api/ai/test', { method: 'POST' });
+          toast(`Connected to ${r.model} ✓`);
+        }) }, 'Save & test'),
+        k?.saved
+          ? h('button', { class: 'link danger', onclick: (e) => busy(e.target, async () => { ai = await api('/api/ai/config', { method: 'POST', body: { clearKey: p } }); draw(); }) }, 'Forget this API key')
+          : null));
+  };
+  draw();
+  return panel;
+}
+
 // ---------------------------------------------------------------------------
 // Fill a form
 // ---------------------------------------------------------------------------
 
-async function fillPage(formId, subName) {
+// A form plus its media: data files (CSV / XML / GeoJSON) are parsed into secondary
+// instances for select_one_from_file, pulldata(), search() and linked projects.
+// makeExternalData() returns fresh copies for each new form session.
+async function loadForm(formId) {
   const { meta, xml, media = [] } = await api(`/api/forms/${encodeURIComponent(formId)}`);
-  let existing = null;
-  if (subName) existing = await api(`/api/forms/${encodeURIComponent(formId)}/submissions/${encodeURIComponent(subName)}`);
-
   let form;
   try {
     form = new XForm(xml);
   } catch (e) {
-    page(h('div', { class: 'panel' }, h('h2', {}, 'Could not read this form'), h('pre', {}, e.message)));
-    return;
+    return { meta, xml, media, formError: e };
   }
-
-  // Load data files from the form media as secondary instances (select_one_from_file, pulldata, linked projects).
   const mediaNames = new Set(media.map((m) => m.filename));
   const mediaUrl = (file) => (mediaNames.has(file) ? `/api/forms/${encodeURIComponent(formId)}/media/${encodeURIComponent(file)}` : null);
   const missingFiles = [];
   const fileWarnings = [];
-  const externalData = {};
   const parsed = {};
   await Promise.all(
     media
@@ -313,14 +466,18 @@ async function fillPage(formId, subName) {
       })
   );
   for (const ext of form.externalInstances) {
-    if (parsed[ext.filename]) externalData[ext.id] = parsed[ext.filename].clone();
-    else if (!mediaNames.has(ext.filename)) missingFiles.push(ext.filename || ext.src);
+    if (!parsed[ext.filename] && !mediaNames.has(ext.filename)) missingFiles.push(ext.filename || ext.src);
   }
-  // Undeclared data files are still reachable by base name (pulldata('name', ...)).
-  for (const [file, root] of Object.entries(parsed)) {
-    const base = file.replace(/\.[^.]+$/, '');
-    if (!(base in externalData)) externalData[base] = root.clone();
-  }
+  const makeExternalData = () => {
+    const externalData = {};
+    for (const ext of form.externalInstances) if (parsed[ext.filename]) externalData[ext.id] = parsed[ext.filename].clone();
+    // Undeclared data files are still reachable by base name (pulldata('name', ...)).
+    for (const [file, root] of Object.entries(parsed)) {
+      const base = file.replace(/\.[^.]+$/, '');
+      if (!(base in externalData)) externalData[base] = root.clone();
+    }
+    return externalData;
+  };
   const needed = [...form.searchFiles];
   if (form.usesItemsets) needed.push('itemsets.csv');
   for (const file of needed) if (!mediaNames.has(file) && !missingFiles.includes(file)) missingFiles.push(file);
@@ -328,9 +485,23 @@ async function fillPage(formId, subName) {
     const file = m[1].endsWith('.csv') ? m[1] : `${m[1]}.csv`;
     if (!mediaNames.has(file) && !missingFiles.includes(file)) missingFiles.push(file);
   }
+  return { meta, xml, media, form, parsed, mediaUrl, missingFiles, fileWarnings, makeExternalData, itemsets: parsed['itemsets.csv'] || null };
+}
+
+async function fillPage(formId, subName) {
+  const loaded = await loadForm(formId);
+  const { meta, xml, media, form, parsed, mediaUrl, missingFiles, fileWarnings } = loaded;
+  let existing = null;
+  if (subName) existing = await api(`/api/forms/${encodeURIComponent(formId)}/submissions/${encodeURIComponent(subName)}`);
+
+  if (loaded.formError) {
+    page(h('div', { class: 'panel' }, h('h2', {}, 'Could not read this form'), h('pre', {}, loaded.formError.message)));
+    return;
+  }
+  const externalData = loaded.makeExternalData();
 
   const prefs = JSON.parse(localStorage.getItem('fillPrefs') || '{}');
-  const session = new FormSession(form, { language: prefs.lang?.[formId], username: config.username, existingXml: existing?.xml, externalData, itemsets: parsed['itemsets.csv'] || null });
+  const session = new FormSession(form, { language: prefs.lang?.[formId], username: config.username, existingXml: existing?.xml, externalData, itemsets: loaded.itemsets });
   // A test scenario chosen for this new entry ("New entry from this scenario").
   let activeScenario = null;
   let scenarioReport = null;
@@ -625,8 +796,8 @@ async function fillPage(formId, subName) {
           h('button', { onclick: (e) => busy(e.target, async () => {
             if (!nameIn.value.trim()) throw new Error('Give the scenario a name');
             await saveNew();
-          }) }, activeScenario ? 'Save as new scenario' : 'Save scenario'),
-          activeScenario ? h('button', { class: 'secondary', onclick: (e) => busy(e.target, update) }, `Update “${activeScenario.name}”`) : null));
+          }) }, activeScenario?.id ? 'Save as new scenario' : 'Save scenario'),
+          activeScenario?.id ? h('button', { class: 'secondary', onclick: (e) => busy(e.target, update) }, `Update “${activeScenario.name}”`) : null));
     };
     drawForm();
 

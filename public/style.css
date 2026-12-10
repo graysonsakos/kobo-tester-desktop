@@ -241,3 +241,36 @@ label.check { display: flex; gap: 6px; align-items: baseline; font-size: 14px; c
 .scenario-report li.warn { color: #8a5a00; }
 .scenario-report li.info { color: var(--muted); }
 @media (prefers-color-scheme: dark) { .scenario-report li.warn { color: #f2d98a; } }
+
+/* ---- synthetic data ------------------------------------------------------- */
+.synth-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 0 16px; }
+.synth-grid input[type=date] { width: auto; }
+.synth-advanced { margin: 4px 0 14px; }
+.synth-note { grid-column: 1 / -1; display: grid; gap: 4px; margin: -4px 0 10px; }
+.synth-note[hidden] { display: none; }
+.synth-advanced summary { cursor: pointer; font-weight: 600; font-size: 14px; margin-bottom: 10px; }
+.synth-bar { height: 8px; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; overflow: hidden; margin: 12px 0 6px; }
+.synth-bar > div { height: 100%; background: var(--accent); transition: width .3s; }
+.synth-log { margin: 8px 0 0; padding-left: 18px; font-size: 13px; }
+.synth-log li.warn, .synth-findings tr.warn td:first-child, .synth-iv li.warn { color: #8a5a00; }
+.synth-log li.bad, .synth-findings tr.error td:first-child, .synth-iv li.error, .bad { color: var(--danger); }
+@media (prefers-color-scheme: dark) { .synth-log li.warn, .synth-findings tr.warn td:first-child, .synth-iv li.warn { color: #f2d98a; } }
+.synth-findings td { font-size: 13px; vertical-align: top; }
+.synth-findings tr.info td { color: var(--muted); }
+.synth-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.synth-chips code { background: var(--bg); border: 1px solid var(--border); border-radius: 4px; padding: 1px 6px; }
+.synth-iv { border-bottom: 1px solid var(--border); padding: 8px 0; }
+.synth-iv > summary { cursor: pointer; display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.synth-iv p { margin: 6px 0; }
+.synth-iv ul { margin: 6px 0; padding-left: 18px; }
+.synth-answers td { padding: 3px 6px; font-size: 12px; }
+.synth-answers tr.rejected td { color: var(--danger); }
+.synth-pre { white-space: pre-wrap; font: inherit; font-size: 14px; margin: 0 0 10px; }
+.badge.danger-badge { background: var(--danger-soft); color: var(--danger); }
+.synth-grid input[type=date] { width: 170px; }
+.synth-grid textarea, .panel textarea { width: 100%; }
+
+.check-row { display: flex; gap: 10px; align-items: flex-start; margin: 4px 0 12px; cursor: pointer; }
+.check-row input { margin-top: 3px; }
+
+.model-pick { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px; }

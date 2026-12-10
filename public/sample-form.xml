@@ -150,7 +150,7 @@
       <bind nodeset="/data/members/m_name" required="true()" type="string"/>
       <bind nodeset="/data/members/m_age" type="int" constraint=". &gt;= 0"/>
       <bind calculate="1 + count( /data/members )" nodeset="/data/total" type="string"/>
-      <bind calculate="max( /data/hh/age  | /data/members/m_age )" nodeset="/data/oldest" type="string"/>
+      <bind calculate="if(count( /data/members ) &gt; 0 and max( /data/members/m_age ) &gt;  /data/hh/age , max( /data/members/m_age ),  /data/hh/age )" nodeset="/data/oldest" type="string"/>
       <bind nodeset="/data/summary" readonly="true()" relevant=" /data/consent  = 'yes'" type="string"/>
       <bind jr:preload="uid" nodeset="/data/meta/instanceID" readonly="true()" type="string"/>
     </model>

@@ -51,15 +51,19 @@ test('xpath: relative paths, predicates and current()', () => {
   assert.equal(evalExpr('count(/data/opts/item[position() > 1])', { node: q }), 2);
   assert.equal(evalExpr('sum(/data/opts/item/n)', { node: q }), 6);
   assert.equal(evalExpr('max(/data/opts/item/n)', { node: q }), 3);
-  assert.equal(toStr(evalExpr('../opts/item[last()]/g', { node: q })), 'b');
+  assert.throws(() => evalExpr('../opts/item[last()]/g', { node: q }), /does not support the function last\(\)/); // not in ODK Collect
+  assert.equal(toStr(evalExpr('../opts/item[3]/g', { node: q })), 'b');
 });
 
 test('xpath: dates', () => {
   const root = doc('<data><d>2026-11-20</d><f>2027-01-01</f></data>');
   const e = (x) => evalExpr(x, { node: root, now: fixedNow });
-  assert.equal(e('/data/d <= today()'), true);
-  assert.equal(e('/data/f <= today()'), false);
-  assert.equal(e('today() - /data/d'), 5);
+  // Text that looks like a date is not a number in Collect: compare dates with date().
+  assert.equal(e('/data/d <= today()'), false);
+  assert.ok(Number.isNaN(e('today() - /data/d')));
+  assert.equal(e('date(/data/d) <= today()'), true);
+  assert.equal(e('date(/data/f) <= today()'), false);
+  assert.equal(e('today() - date(/data/d)'), 5);
   assert.equal(toStr(e('today()')), '2026-11-25');
   assert.equal(e("format-date(/data/d, '%d/%m/%Y')"), '20/11/2026');
   assert.equal(e("format-date(/data/d, '%e %b %Y')"), '20 Nov 2026');
@@ -189,4 +193,100 @@ test('form session: output blanks non-relevant values', () => {
   assert.equal(again.nodesAt('/data/members').length, 2);
   assert.equal(again.nodesAt('/data/members')[1].child('m_name').value, 'Zara');
   assert.equal(again.nodesAt('/data/hh/name')[0].value, 'Amina');
+});
+
+test('xpath: sum, min and max skip blank values, as ODK Collect does', () => {
+  const root = doc('<data><a><v></v></a><a><v>1</v></a><a><v>abc</v></a><a><v>4</v></a><b><v></v></b></data>');
+  const q = root.elements.at(-1); // outside the a's (inside one, /data/a/v means that a's own v)
+  assert.equal(evalExpr('sum(/data/a/v)', { node: q }), 5);
+  assert.equal(evalExpr('min(/data/a/v)', { node: q }), 1);
+  assert.equal(evalExpr('max(/data/a/v)', { node: q }), 4);
+  assert.equal(evalExpr('sum(/data/b/v)', { node: q }), 0);
+  assert.ok(Number.isNaN(evalExpr('max(/data/b/v)', { node: q })));
+});
+
+test('a non-relevant field reads as empty in expressions (as in ODK Collect), and its value is kept', () => {
+  const xml = `<h:html xmlns="http://www.w3.org/2002/xforms" xmlns:h="http://www.w3.org/1999/xhtml" xmlns:jr="http://openrosa.org/javarosa"><h:head><h:title>t</h:title><model>
+    <instance><data id="t"><ok/><grp><roster jr:template=""><nm/></roster><size/></grp><later><e><x/></e></later><copy/></data></instance>
+    <bind nodeset="/data/ok" type="string"/>
+    <bind nodeset="/data/grp" relevant="/data/ok = 'yes'"/>
+    <bind nodeset="/data/grp/size" type="string" calculate="count(/data/grp/roster)"/>
+    <bind nodeset="/data/grp/roster/nm" type="string"/>
+    <bind nodeset="/data/later/e/x" type="string"/>
+    <bind nodeset="/data/copy" type="string" calculate="concat('n=', /data/grp/size)"/>
+  </model></h:head><h:body>
+    <input ref="/data/ok"><label>ok</label></input>
+    <group ref="/data/grp"><label>g</label><repeat nodeset="/data/grp/roster"><input ref="/data/grp/roster/nm"><label>n</label></input></repeat></group>
+    <group ref="/data/later/e"><label>e</label><repeat nodeset="/data/later/e" jr:count="/data/grp/size"><input ref="/data/later/e/x"><label>x</label></input></repeat></group>
+  </h:body></h:html>`;
+  const s = new FormSession(new XForm(xml));
+  const ok = s.nodesAt('/data/ok')[0];
+  s.setValue(ok, 'yes');
+  s.addRepeat('/data/grp/roster', s.nodesAt('/data/grp')[0]);
+  s.addRepeat('/data/grp/roster', s.nodesAt('/data/grp')[0]);
+  assert.equal(s.nodesAt('/data/copy')[0].value, 'n=2');
+  assert.equal(s.nodesAt('/data/later/e').length, 2);
+  s.setValue(ok, 'no'); // the roster's group is hidden: size reads as empty
+  assert.equal(s.nodesAt('/data/copy')[0].value, 'n=');
+  assert.equal(s.nodesAt('/data/later/e').length, 0);
+  assert.equal(s.nodesAt('/data/grp/size')[0].value, '2', 'the stored value is kept');
+  s.setValue(ok, 'yes');
+  assert.equal(s.nodesAt('/data/copy')[0].value, 'n=2');
+  assert.equal(s.nodesAt('/data/later/e').length, 2);
+});
+
+test('values follow ODK Collect (JavaRosa) rules', () => {
+  const xml = `<h:html xmlns="http://www.w3.org/2002/xforms" xmlns:h="http://www.w3.org/1999/xhtml"><h:head><h:title>t</h:title><model>
+    <instance><data id="t"><d/><t1/><t2/><n/><txt/><empty/><rep><x/></rep><rep><x/></rep></data></instance>
+    <bind nodeset="/data/d" type="date"/><bind nodeset="/data/t1" type="time"/><bind nodeset="/data/t2" type="time"/>
+    <bind nodeset="/data/n" type="decimal"/><bind nodeset="/data/txt" type="string"/><bind nodeset="/data/empty" type="string"/>
+    <bind nodeset="/data/rep/x" type="string"/>
+  </model></h:head><h:body/></h:html>`;
+  const s = new FormSession(new XForm(xml), { now: () => new Date(2026, 10, 25, 10, 0, 0) });
+  const set = (p, v, i = 0) => s.setValue(s.nodesAt(p)[i], v);
+  set('/data/d', '2026-11-20');
+  set('/data/t1', '08:30:00.000+01:00');
+  set('/data/t2', '17:00:00.000+01:00');
+  set('/data/n', '1.50');
+  set('/data/txt', '2026-11-20');
+  set('/data/rep/x', 'a', 0);
+  set('/data/rep/x', 'b', 1);
+  const e = (x) => s.eval(x, s.root);
+  // A date question is a date; text that looks like one is not.
+  assert.equal(e('/data/d <= today()'), true);
+  assert.equal(e('today() - /data/d'), 5);
+  assert.equal(e('/data/txt <= today()'), false);
+  assert.equal(e("/data/d = '2026-11-20'"), true);
+  // Times compare as times; number questions as numbers.
+  assert.equal(e('/data/t2 > /data/t1'), true);
+  assert.equal(e("/data/n = '1.5'"), true);
+  assert.equal(e('concat(/data/n)'), '1.5');
+  // Text to number: decimal comma yes, '+' no.
+  assert.equal(e("number('4,6')"), 4.6);
+  assert.ok(Number.isNaN(e("number('+5')")));
+  // A bare path is true only when it has a value.
+  assert.equal(e('boolean(/data/empty)'), false);
+  assert.equal(e("if(/data/empty, 'y', 'n')"), 'n');
+  // A repeated field used as one value is an error ("This field is repeated").
+  assert.throws(() => e("/data/rep/x = 'a'"), /This field is repeated/);
+  assert.throws(() => e("concat('x', /data/rep/x)"), /This field is repeated/);
+  assert.equal(e("concat(/data/rep/x)"), 'ab');
+  assert.equal(e("join(', ', /data/rep/x)"), 'a, b');
+  assert.equal(e('count(/data/rep/x)'), 2);
+  // What Collect doesn't support.
+  assert.throws(() => e('count(/data/d | /data/n)'), /union/);
+  assert.throws(() => e('count(//x)'), /"\/\/"/);
+  assert.throws(() => e('floor(1.5)'), /does not support the function floor/);
+  assert.throws(() => e('if(1, 2)'), /takes 3 arguments/);
+  assert.throws(() => e("date('2023-09-31')"), /can't be converted to a date/);
+  // Functions as in Collect.
+  assert.equal(e("round('14.29123456789', 1.5)"), 14.3);
+  assert.equal(e("checklist(1, 3, 'foo', 'bar')"), true);
+  assert.equal(e("checklist(-1, 1, 'foo', 'bar')"), false);
+  assert.equal(e("digest('some text', 'MD5', 'hex')"), '552e21cd4cd9918678e3c1a0df491bc3');
+  assert.equal(e("digest('some text', 'SHA-256')"), 'uU9vElx546X/qoJvWEwQ1SraZp5nYgUbgmtVd20FrtI=');
+  assert.equal(e("geofence('0.5 0.5 0 0', '0 0 0 0;0 1 0 0;1 1 0 0;1 0 0 0;0 0 0 0')"), true);
+  assert.equal(e("geofence('2 0.5 0 0', '0 0 0 0;0 1 0 0;1 1 0 0;1 0 0 0;0 0 0 0')"), false);
+  const order = () => toStr(e("join(' ', randomize(/data/*, 42))"));
+  assert.equal(order(), order(), 'a seeded randomize() gives the same order every time');
 });
