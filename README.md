@@ -1,13 +1,13 @@
 # Kobo Tester Desktop
 
-A small desktop app for **testing KoboToolbox forms on your computer**. Pull forms from your Kobo account, fill them in locally, and check that skip logic, constraints, calculations, choice filters and repeats behave the way you expect. Nothing gets submitted to Kobo, so your real data stays clean.
+A small desktop app for **testing KoboToolbox forms**. Pull forms from your Kobo account, fill them in locally, and check that skip logic, constraints, calculations, choice filters and repeats behave the way you expect. Nothing gets submitted to Kobo, so real data stays clean.
 
 Good for very large forms that run up against limits of KoboToolBox's Enketo online tester. Also, allows you test page displays as enumerators would see them in KoboCollect. 
 
 ## Features
 
 - **Pull forms from Kobo.** Lists every form in your account (deployed, draft and archived) and downloads the compiled XForm along with all of its media files. You get the *latest saved version*, so you can test changes before you deploy them.
-- **Fill forms offline** with live:
+- **Fill forms offline** with:
   - relevance (skip logic) for questions, groups and repeats
   - constraints with your custom messages, and required fields
   - calculations, `${field}` references in labels, `jr:choice-name()`
@@ -61,10 +61,10 @@ Options:
 
 ## Test scenarios
 
-Testing the end of a long form shouldn't mean refilling the household roster every time. A **scenario** is a saved set of answers that you can load into any new entry. This is similar to scenarios in the Survey Solutions Designer tester.
+Testing a long form shouldn't require refilling the household roster every time. A **scenario** is a saved set of answers that you can load into any new entry. This is similar to scenarios in the Survey Solutions Designer tester.
 
-**Save one:** fill the form as far as you need, then click **Scenarios** in the form's toolbar. Give the scenario a name and an optional description, tick the **sections** to include, and click **Save scenario**.
-- You can save the whole form or only some sections. For example, save just *Household* and *Household members*, so you can combine the roster with different answers later.
+**Save one:** fill the form as far as you need (i.e., the whole roster), then click **Scenarios** in the form's toolbar. Give the scenario a name and an optional description, tick the **sections** to include, and click **Save scenario**.
+- You can save the whole form or only some sections. For example, save just *Household Roster* and *Household members*.
 - To turn an entry you saved earlier into a scenario, click **Save as scenario** next to it on the test entries page.
 
 **Load one:** open **Scenarios** and pick one.
@@ -79,13 +79,6 @@ Testing the end of a long form shouldn't mean refilling the household roster eve
 - answers hidden by changed skip logic;
 - questions that were found by name in a new place;
 - the form version the scenario was saved with, if it differs.
-
-Some details:
-- Calculations, `start`/`end`, `deviceid` and the `meta` block aren't saved, since they're recalculated for each new entry.
-- Values from `random()` calculations *are* saved, so a reloaded scenario selects the same random respondent or module.
-- Each new entry still gets its own `instanceID`.
-- **Export** saves a scenario as a `.scenario.json` file to share with colleagues, and **Import file…** adds one.
-- Scenarios from other forms are listed too. Because answers are matched by name, a scenario from a similar form, such as another country's version of the questionnaire, can fill in the questions the two forms share.
 
 Scenarios are kept separately from forms, so deleting and re-importing a form doesn't lose them.
 
