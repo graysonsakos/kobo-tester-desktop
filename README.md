@@ -93,6 +93,7 @@ Click **Synthetic data** next to a form on the Forms page. This is separate from
 
    - **Brute force** picks random answers that the form accepts. It needs no AI and runs entirely on your computer, so it's good for hundreds of interviews.
         - **Go deeper into the form (brute force).** Purely random answers rarely get past screening questions (i.e., consent). The *Go deeper* slider (default 80%) sets how often brute force looks ahead. When on, for a question the form branches on, it tries each kind of answer and keeps the one that leaves the most of the form still to answer, and repeat groups get at least one entry. At 0% every answer is random; at 100% screen-out answers are almost never picked; in between you get mostly long interviews with some screen-outs and skipped sections. The lookahead only sees one question ahead, so a gate that depends on several answers together is still reached less often. Looking ahead makes brute force slower on long forms.
+          
 2. Choose the **number of interviews**, the **fieldwork dates** and **interview length** (used for `start`, `end` and `today()`), and click **Start**. You can keep using the app while a run is going. Closing the window stops it.
 
 How the interviews are filled:
