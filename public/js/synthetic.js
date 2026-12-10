@@ -82,8 +82,8 @@ export async function syntheticPage(formId, runId, deps) {
   const langSel = form.languages.length > 1 ? h('select', {}, form.languages.map((l) => h('option', { value: l, selected: l === (saved.language || form.defaultLanguage) }, l))) : null;
   const dateFrom = h('input', { type: 'date', value: saved.dateFrom || formatDate(weekAgo) });
   const dateTo = h('input', { type: 'date', value: saved.dateTo || formatDate(today) });
-  const minLen = h('input', { type: 'number', min: '1', value: String(saved.minLen || 20), style: 'width:90px' });
-  const maxLen = h('input', { type: 'number', min: '1', value: String(saved.maxLen || 45), style: 'width:90px' });
+  const minLen = h('input', { type: 'number', min: '1', value: String(saved.minLen || 20), class: 'num-input' });
+  const maxLen = h('input', { type: 'number', min: '1', value: String(saved.maxLen || 45), class: 'num-input' });
   const parallel = h('input', { type: 'number', min: '1', max: '16', value: String(saved.parallel || (local ? 1 : 4)) });
   const batch = h('input', { type: 'number', min: '1', max: '200', value: String(saved.batch || 25) });
   const maxTurns = h('input', { type: 'number', min: '1', max: '500', value: String(saved.maxTurns || 40) });
@@ -92,8 +92,8 @@ export async function syntheticPage(formId, runId, deps) {
   const username = h('input', { type: 'text', value: saved.username ?? (deps.config.username || ''), placeholder: 'enumerator username (_submitted_by)' });
 
   // Brute force: how hard to steer towards answers that open up more of the form.
-  const explore = h('input', { type: 'range', min: '0', max: '100', step: '5', value: String(saved.explore ?? 80), style: 'flex:1;max-width:320px' });
-  const exploreOut = h('strong', { style: 'min-width:3.5em' });
+  const explore = h('input', { type: 'range', min: '0', max: '100', step: '5', value: String(saved.explore ?? 80), class: 'explore-range' });
+  const exploreOut = h('strong', { class: 'explore-out' });
   const exploreHint = h('div', { class: 'muted small' });
   const syncExplore = () => {
     const v = +explore.value;
@@ -110,7 +110,7 @@ export async function syntheticPage(formId, runId, deps) {
   const randomOnly = h('div', {},
     h('div', { class: 'field' },
       h('span', {}, 'Go deeper into the form'),
-      h('div', { class: 'row', style: 'align-items:center' }, h('span', { class: 'muted small' }, 'random'), explore, h('span', { class: 'muted small' }, 'deepest'), exploreOut),
+      h('div', { class: 'row' }, h('span', { class: 'muted small' }, 'random'), explore, h('span', { class: 'muted small' }, 'deepest'), exploreOut),
       exploreHint));
 
   // Guidance for the turn limit: what one turn covers, how big this form is, and what the
@@ -143,7 +143,7 @@ export async function syntheticPage(formId, runId, deps) {
     h('label', { class: 'check-row' }, planHousehold,
       h('span', {}, h('strong', {}, 'Plan each household’s members up front. '),
         h('span', { class: 'muted small' }, 'Before the interviews, the AI finds the roster questions (name, age, sex, relationship, birth date) and lists each household’s members in its plan; those answers are then entered directly instead of being asked turn by turn. Faster and cheaper on forms with a household roster; one extra request per run.'))),
-    h('p', { class: 'muted small', style: 'margin-top:-4px' }, 'Model: ', aiName, ' · ', h('a', { href: '#/settings' }, 'change in Settings'),
+    h('p', { class: 'help field-note' }, 'Model: ', aiName, ' · ', h('a', { href: '#/settings' }, 'change in Settings'),
       aiReady ? null : h('span', { class: 'bad' }, ` · ${ai.status.problem} first`)));
   const syncMethod = () => {
     aiOnly.hidden = method.value !== 'ai';
@@ -190,7 +190,7 @@ export async function syntheticPage(formId, runId, deps) {
     const tok = a.usage.input + a.usage.cacheRead + a.usage.cacheWrite;
     progressPanel.replaceChildren(
       h('div', { class: 'row' },
-        h('h2', { style: 'margin:0' }, a.running ? 'Running…' : a.stopped ? 'Stopped' : 'Finished'),
+        h('h2', { class: 'flush' }, a.running ? 'Running…' : a.stopped ? 'Stopped' : 'Finished'),
         h('span', { class: 'spacer' }),
         a.running ? h('button', { class: 'danger small', onclick: () => { a.controller.abort(); a.status = 'Stopping after the interviews in progress…'; drawProgress(); } }, 'Stop') : null,
         !a.running && a.runId ? h('a', { href: `#/synth/${encodeURIComponent(formId)}/${a.runId}` }, h('button', { class: 'small' }, 'View report')) : null),
@@ -226,7 +226,7 @@ export async function syntheticPage(formId, runId, deps) {
         h('thead', {}, h('tr', {}, h('th', {}, 'Started'), h('th', {}, 'Method'), h('th', {}, 'Interviews'), h('th', {}, 'Issues'), h('th', {}, 'Dataset'), h('th', {}))),
         h('tbody', {}, runs.map((r) =>
           h('tr', {},
-            h('td', {}, h('a', { href: `#/synth/${encodeURIComponent(formId)}/${r.id}` }, fmtDate(r.createdAt)), r.status !== 'complete' ? h('span', { class: 'badge grey', style: 'margin-left:6px' }, r.status) : null),
+            h('td', {}, h('a', { href: `#/synth/${encodeURIComponent(formId)}/${r.id}` }, fmtDate(r.createdAt)), r.status !== 'complete' ? h('span', { class: 'badge grey inline' }, r.status) : null),
             h('td', {}, r.method === 'ai' ? `AI · ${r.ai?.model || ''}` : 'Brute force'),
             h('td', {}, `${r.done ?? 0} / ${r.count ?? '?'}`),
             h('td', {}, r.findingCount == null ? '' : r.findingCount ? h('span', { class: 'badge' }, String(r.findingCount)) : h('span', { class: 'badge ok' }, 'none')),
@@ -247,7 +247,7 @@ export async function syntheticPage(formId, runId, deps) {
   page(
     h('div', { class: 'row' },
       h('div', {},
-        h('button', { class: 'link', style: 'padding-left:0', onclick: () => (location.hash = '#/') }, '← Forms'),
+        h('button', { class: 'link back', onclick: () => (location.hash = '#/') }, '← Forms'),
         h('h1', {}, `Synthetic data: ${meta.title || form.title}`),
         h('p', { class: 'sub' }, 'Fill the form automatically, many times over, to test it and to get a dataset in Kobo’s CSV format. Every answer goes through the form’s own skip logic and constraints. Runs are kept separately from your test entries.'))),
     warn,
@@ -259,7 +259,7 @@ export async function syntheticPage(formId, runId, deps) {
       aiOnly,
       randomOnly,
       h('div', { class: 'synth-grid' },
-        h('div', { class: 'field', style: 'grid-column: span 2' }, h('span', {}, 'Fieldwork dates (for start, end and today())'), h('div', { class: 'row' }, dateFrom, '–', dateTo)),
+        h('div', { class: 'field span-2' }, h('span', {}, 'Fieldwork dates (for start, end and today())'), h('div', { class: 'row' }, dateFrom, '–', dateTo)),
         h('div', { class: 'field' }, h('span', {}, 'Interview length (minutes)'), h('div', { class: 'row' }, minLen, '–', maxLen))),
       langSel ? h('label', { class: 'field' }, h('span', {}, 'Form language'), langSel) : null,
       h('details', { class: 'synth-advanced' },
@@ -583,20 +583,20 @@ async function runReport(formId, runId, loaded, deps) {
         h('strong', {}, `#${iv.index} ${iv.label}`),
         iv.error ? h('span', { class: 'badge danger-badge' }, 'failed') : warns.length ? h('span', { class: 'badge' }, `${warns.length} issue${warns.length === 1 ? '' : 's'}`) : h('span', { class: 'badge ok' }, 'ok'),
         iv.objective ? h('span', { class: 'muted small' }, ` ${iv.objective}`) : null),
-      iv.brief ? h('p', { class: 'small', style: 'white-space:pre-line' }, iv.brief) : null,
+      iv.brief ? h('p', { class: 'small pre-line' }, iv.brief) : null,
       h('div', { class: 'muted small' }, [`started ${fmtDate(iv.startedAt)}`, iv.turns != null ? `${iv.turns} turn${iv.turns === 1 ? '' : 's'}${run.method === 'ai' && iv.turns ? ` (${Math.round(((iv.log || []).filter((l) => l.by === "agent").length / iv.turns) * 10) / 10} answers per turn)` : ''}` : '', (iv.log || []).some((l) => l.by === 'plan') ? `${(iv.log || []).filter((l) => l.by === 'plan' && l.ok).length} answers from the household plan` : '', iv.profile ? `profile: ${iv.profile}` : ''].filter(Boolean).join(' · ')),
       iv.findings?.length ? h('ul', { class: 'small' }, iv.findings.map((f) => h('li', { class: f.level }, `${FINDING_TITLES[f.type] || f.type}${f.id ? ` (${f.id})` : ''}: ${f.message}`))) : null,
       iv.log?.length
         ? h('details', { class: 'small' }, h('summary', {}, `Answers (${iv.log.length})`),
             h('table', { class: 'synth-answers' }, h('tbody', {}, iv.log.map((l) => h('tr', { class: l.ok ? '' : 'rejected' }, h('td', {}, h('code', {}, l.id)), h('td', {}, l.value), h('td', { class: 'muted' }, l.by + (l.expectReject ? ' (testing)' : '')), h('td', { class: 'muted' }, l.ok ? '' : l.error || 'rejected'))))))
         : null,
-      iv.xml ? h('div', { class: 'row', style: 'margin-top:6px' },
+      iv.xml ? h('div', { class: 'row gap-top' },
         h('button', { class: 'small secondary', title: 'Open these answers in the form (as a new, unsaved entry)', onclick: () => openInForm(iv) }, 'Open in form'),
         h('button', { class: 'small secondary', onclick: () => downloadXml(iv) }, 'XML')) : null);
   });
 
   page(
-    h('button', { class: 'link', style: 'padding-left:0', onclick: () => (location.hash = `#/synth/${encodeURIComponent(formId)}`) }, '← Synthetic data'),
+    h('button', { class: 'link back', onclick: () => (location.hash = `#/synth/${encodeURIComponent(formId)}`) }, '← Synthetic data'),
     h('h1', {}, `${run.formTitle || loaded.form.title}: ${run.method === 'ai' ? 'AI agent' : 'brute force'} run`),
     h('p', { class: 'sub' },
       [`${fmtDate(run.createdAt)}`, `${run.done ?? run.interviews.length} of ${run.count} interviews`, run.status, run.ai ? `model ${run.ai.model}${run.ai.planModel ? ` (planning: ${run.ai.planModel})` : ''}` : '', run.method !== 'ai' && run.explore != null ? `go deeper ${run.explore}%` : '', `seed ${run.seed}`].filter(Boolean).join(' · ')),
@@ -605,7 +605,7 @@ async function runReport(formId, runId, loaded, deps) {
       (run.files || []).length
         ? h('div', {},
             h('a', { href: zipUrl(formId, run.id), download: '' }, h('button', { class: 'small' }, 'Download dataset (.zip)')),
-            h('ul', { class: 'muted small', style: 'margin:8px 0 0' }, run.files.map((f) => h('li', {}, `${f.filename}: ${f.rows} rows`))))
+            h('ul', { class: 'muted small file-list' }, run.files.map((f) => h('li', {}, `${f.filename}: ${f.rows} rows`))))
         : h('div', { class: 'muted' }, 'No CSV yet (the run did not finish).'),
       h('p', { class: 'muted small' }, `Same columns as Kobo’s CSV export with XML values and headers, “${run.sep || ';'}” separated. Each repeat group is a separate file linked by _parent_index, like the sheets of Kobo’s XLS export.`),
       usage && (usage.input || usage.output) ? h('p', { class: 'muted small' }, `Tokens: ${(usage.input + usage.cacheRead + usage.cacheWrite).toLocaleString()} input (${usage.cacheRead.toLocaleString()} from cache), ${usage.output.toLocaleString()} output.`) : null),

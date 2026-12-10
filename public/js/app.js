@@ -135,7 +135,7 @@ async function formsPage() {
         h('tbody', {}, local.map((f) =>
           h('tr', {},
             h('td', {}, h('a', { href: `#/fill/${encodeURIComponent(f.id)}` }, f.title)),
-            h('td', {}, h('span', { class: 'badge' + (f.source === 'kobo' ? '' : ' grey') }, f.source === 'kobo' ? 'Kobo' : f.source === 'sample' ? 'Sample' : 'File'), f.mediaCount ? h('span', { class: 'muted', style: 'font-size:12px' }, ` + ${f.mediaCount} media`) : null),
+            h('td', {}, h('span', { class: 'badge' + (f.source === 'kobo' ? '' : ' grey') }, f.source === 'kobo' ? 'Kobo' : f.source === 'sample' ? 'Sample' : 'File'), f.mediaCount ? h('span', { class: 'muted small' }, ` + ${f.mediaCount} media`) : null),
             h('td', { class: 'muted' }, fmtDate(f.downloadedAt)),
             h('td', {}, h('a', { href: `#/subs/${encodeURIComponent(f.id)}` }, String(f.submissionCount))),
             h('td', { class: 'actions' },
@@ -155,7 +155,7 @@ async function formsPage() {
 
   // Kobo panel
   const koboBody = h('div');
-  const search = h('input', { type: 'search', placeholder: 'Filter forms…', style: 'max-width:260px', oninput: () => drawKobo() });
+  const search = h('input', { type: 'search', placeholder: 'Filter forms…', class: 'search', oninput: () => drawKobo() });
   const drawKobo = () => {
     if (!koboFormsCache) return;
     const q = search.value.trim().toLowerCase();
@@ -190,7 +190,7 @@ async function formsPage() {
   const loadBtn = h('button', { class: 'secondary small', onclick: (e) => loadKobo(e.target) }, koboFormsCache ? 'Reload list' : 'Load my Kobo forms');
 
   const koboPanel = h('div', { class: 'panel' },
-    h('div', { class: 'row', style: 'margin-bottom:10px' }, h('h2', { style: 'margin:0' }, 'Pull from KoboToolbox'), h('span', { class: 'spacer' }), config.hasToken ? search : null, config.hasToken ? loadBtn : null),
+    h('div', { class: 'row panel-head' }, h('h2', {}, 'Pull from KoboToolbox'), h('span', { class: 'spacer' }), config.hasToken ? search : null, config.hasToken ? loadBtn : null),
     config.hasToken
       ? koboBody
       : h('p', {}, 'Connect your Kobo account first: ', h('a', { href: '#/settings' }, 'open Settings'), '.')
@@ -216,7 +216,7 @@ async function formsPage() {
       fileInput,
       h('button', { class: 'secondary small', onclick: () => fileInput.click() }, 'Import XForm (.xml) file'),
       h('button', { class: 'secondary small', onclick: (e) => busy(e.target, async () => { await api('/api/forms/sample', { method: 'POST' }); route(); }) }, 'Add sample form')),
-    h('p', { class: 'muted', style: 'margin:10px 0 0;font-size:13px' }, 'XLSForm spreadsheets need to be converted to XForm XML first (upload them to Kobo, or use pyxform / ODK’s online converter).')
+    h('p', { class: 'help after' }, 'XLSForm spreadsheets need to be converted to XForm XML first (upload them to Kobo, or use pyxform / ODK’s online converter).')
   );
 
   page(
@@ -270,20 +270,20 @@ async function settingsPage() {
       customWrap),
     h('div', { class: 'panel' },
       h('h2', {}, 'Option A — API token'),
-      h('p', { class: 'muted', style: 'margin-top:0;font-size:13px' }, 'In Kobo: your profile icon → Account Settings → Security → API Key. Then paste it here.'),
+      h('p', { class: 'help' }, 'In Kobo: your profile icon → Account Settings → Security → API Key. Then paste it here.'),
       h('label', { class: 'field' }, h('span', {}, 'API token'), token),
       h('button', { onclick: (e) => save({ server: serverValue(), token: token.value })(e) }, 'Save & connect')),
     h('div', { class: 'panel' },
       h('h2', {}, 'Option B — username & password'),
-      h('p', { class: 'muted', style: 'margin-top:0;font-size:13px' }, 'Used once to fetch your API token; the password is not stored.'),
+      h('p', { class: 'help' }, 'Used once to fetch your API token; the password is not stored.'),
       h('label', { class: 'field' }, h('span', {}, 'Username'), user),
       h('label', { class: 'field' }, h('span', {}, 'Password'), pass),
       h('button', { onclick: (e) => save({ server: serverValue(), username: user.value, password: pass.value })(e) }, 'Log in')),
     await aiSettingsPanel(),
     h('div', { class: 'panel' },
       h('h2', {}, 'This computer'),
-      h('p', { style: 'margin-top:0' }, 'Forms, test entries and your token are stored in ', h('code', {}, config.dataDir), '.'),
-      h('p', { class: 'muted', style: 'font-size:13px' }, `Kobo Tester version ${config.version || 'dev'}.`),
+      h('p', { class: 'flush' }, 'Forms, test entries and your token are stored in ', h('code', {}, config.dataDir), '.'),
+      h('p', { class: 'help' }, `Kobo Tester version ${config.version || 'dev'}.`),
       config.hasToken
         ? h('button', { class: 'danger small', onclick: async () => { await api('/api/logout', { method: 'POST' }); config = await api('/api/config'); koboFormsCache = null; setAccount(); route(); } }, 'Disconnect (forget token)')
         : null)
@@ -340,7 +340,7 @@ async function aiSettingsPanel() {
       return h('div', { class: 'model-pick' }, input, pick);
     };
     const modelInput = (name, placeholder) => withPicker((fields[name] = h('input', { type: 'text', value: ai[name] || '', list: listId, placeholder })));
-    const note = (...c) => h('p', { class: 'muted small', style: 'margin-top:-6px' }, ...c);
+    const note = (...c) => h('p', { class: 'help field-note' }, ...c);
     const save = async () => {
       const body = { provider: provider.value };
       for (const [name, el] of Object.entries(fields)) if (name !== 'key') body[name] = el.value;
@@ -381,7 +381,7 @@ async function aiSettingsPanel() {
       box = h('div', {},
         h('div', { class: 'synth-grid' },
           h('label', { class: 'field' }, h('span', {}, 'Name (optional)'), (fields.compatName = h('input', { type: 'text', value: ai.compatName || '', placeholder: 'e.g. OpenRouter' }))),
-          h('label', { class: 'field', style: 'grid-column: span 2' }, h('span', {}, 'API base URL'), (fields.compatUrl = h('input', { type: 'text', value: ai.compatUrl || '', placeholder: 'https://openrouter.ai/api/v1' })))),
+          h('label', { class: 'field span-2' }, h('span', {}, 'API base URL'), (fields.compatUrl = h('input', { type: 'text', value: ai.compatUrl || '', placeholder: 'https://openrouter.ai/api/v1' })))),
         note('The URL that ends where ', h('code', {}, '/chat/completions'), ' would follow, e.g. ', h('code', {}, 'https://openrouter.ai/api/v1'), ', ', h('code', {}, 'https://api.groq.com/openai/v1'), ', ', h('code', {}, 'https://api.mistral.ai/v1'), ', ', h('code', {}, 'https://YOUR-RESOURCE.openai.azure.com/openai/v1'), ' or ', h('code', {}, 'http://localhost:1234/v1'), ' (LM Studio).'),
         h('label', { class: 'field' }, h('span', {}, 'API key (if the service needs one)'), keyInput('key')),
         h('label', { class: 'field' }, h('span', {}, 'Model'), modelInput('compatModel', 'model name, as the service spells it'), datalist),
@@ -399,7 +399,7 @@ async function aiSettingsPanel() {
     fields.planModel = h('input', { type: 'text', value: ai.planModels?.[p] || '', list: listId, placeholder: 'blank = same as the model above' });
     const planBox = h('div', {},
       h('div', { class: 'synth-grid' },
-        h('label', { class: 'field', style: 'grid-column: span 2' }, h('span', {}, 'Planning model (optional)'), withPicker(fields.planModel, { blank: 'Same as the model above' })),
+        h('label', { class: 'field span-2' }, h('span', {}, 'Planning model (optional)'), withPicker(fields.planModel, { blank: 'Same as the model above' })),
         p === 'anthropic'
           ? h('label', { class: 'field' }, h('span', {}, 'Planning effort'),
               (fields.planEffort = h('select', {}, [['', 'automatic'], ...['low', 'medium', 'high', 'xhigh', 'max'].map((e) => [e, e])].map(([v, l]) => h('option', { value: v, selected: v === (ai.planEffort || '') }, l)))))
@@ -411,9 +411,9 @@ async function aiSettingsPanel() {
     const st = ai.status;
     panel.replaceChildren(
       h('h2', {}, 'AI agent (synthetic data)'),
-      h('p', { class: 'muted', style: 'margin-top:0;font-size:13px' },
+      h('p', { class: 'help' },
         'Used by Synthetic data to play survey respondents. Brute-force runs don’t need it. Keys are kept in your Kobo Tester config file and only sent to the provider they belong to.'),
-      h('p', { style: 'font-size:14px' }, 'In use: ', h('strong', {}, st.label), st.ready ? ' ✓' : h('span', { class: 'bad' }, ` (${st.problem})`)),
+      h('p', {}, 'In use: ', h('strong', {}, st.label), st.ready ? ' ✓' : h('span', { class: 'bad' }, ` (${st.problem})`)),
       h('label', { class: 'field' }, h('span', {}, 'Provider'), provider),
       box,
       planBox,
@@ -608,8 +608,8 @@ async function fillPage(formId, subName) {
   };
 
   const actions = h('div', { class: 'form-actions' },
-    h('div', { class: 'end-screen-title', style: 'flex-basis:100%' }, `You are at the end of “${form.title}”.`),
-    h('div', { class: 'paged-only muted', style: 'flex-basis:100%;margin-bottom:6px' }, 'Save the entry, or go Back to review your answers.'),
+    h('div', { class: 'end-screen-title full-row' }, `You are at the end of “${form.title}”.`),
+    h('div', { class: 'paged-only muted full-row' }, 'Save the entry, or go Back to review your answers.'),
     h('button', { onclick: (e) => busy(e.target, () => save('complete')) }, existing ? 'Save changes' : 'Save entry'),
     h('button', { class: 'secondary', onclick: (e) => busy(e.target, () => save('draft')) }, 'Save as draft'),
     h('button', { class: 'secondary', onclick: (e) => busy(e.target, async () => {
@@ -867,7 +867,7 @@ async function fillPage(formId, subName) {
                   route();
                 } }, 'Remove') : null)))))
           : h('div', { class: 'muted' }, 'This form has no media files.'),
-        h('div', { style: 'margin-top:6px' }, filePicker('+ Add or replace a media file')),
+        h('div', { class: 'gap-top' }, filePicker('+ Add or replace a media file')),
         h('h3', {}, 'Live instance XML'),
         h('pre', {}, serialize(session.root)),
         h('h3', {}, 'Form'),
