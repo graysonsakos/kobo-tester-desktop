@@ -7,6 +7,7 @@
 //
 // Values are: number | string | boolean | Date | Node[] (a node-set).
 
+import { digest } from './digest.js';
 import { Element } from './xml.js';
 
 // ---------------------------------------------------------------------------
@@ -253,9 +254,97 @@ export function parseXPath(src) {
 const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(Z|[+-]\d{2}:?\d{2})?)?$/;
 const MS_PER_DAY = 86400000;
 
+// A form session registers its document here, with
+//   isHidden(node): is this node of the form non-relevant? As in ODK Collect (JavaRosa), a
+//     non-relevant node's value reads as empty in expressions (its stored value is kept in
+//     case it becomes relevant again);
+//   typeOf(node): the node's data type (int, decimal, date, dateTime...). As in JavaRosa,
+//     number questions read as numbers and date questions as dates; everything else as text.
+export const docHooks = new WeakMap(); // document node -> { isHidden, typeOf }
+
+// Element -> its document's hooks (null: none). Nodes never move between documents; a
+// detached node (a removed repeat entry) is looked up again.
+const hooksCache = new WeakMap();
+function hooksOf(node) {
+  let h = hooksCache.get(node);
+  if (h !== undefined) return h;
+  let top = node;
+  while (top.parent) top = top.parent;
+  h = docHooks.get(top) || null;
+  if (h) hooksCache.set(node, h); // only cache attached nodes (top is a registered document)
+  return h;
+}
+
 function stringValue(node) {
   if (node.type === 'attr') return node.value;
+  const hooks = hooksOf(node);
+  if (hooks && hooks.isHidden(node)) return '';
   return node.textContent;
+}
+
+// A node's value as JavaRosa reads it (XPathPathExpr.unpackValue): typed by the question.
+function nodeAtom(node) {
+  if (node.type === 'attr') return node.value;
+  const hooks = hooksOf(node);
+  if (!hooks) return node.textContent;
+  if (hooks.isHidden(node)) return '';
+  const v = node.textContent;
+  if (v === '') return v;
+  switch (hooks.typeOf(node)) {
+    case 'int':
+    case 'integer':
+    case 'decimal':
+    case 'long':
+    case 'double': {
+      const n = Number(v);
+      return Number.isNaN(n) ? v : n;
+    }
+    case 'date': {
+      const d = parseDate(v);
+      if (!d) return v;
+      d._dateOnly = true;
+      return d;
+    }
+    case 'dateTime': {
+      const d = parseDate(v);
+      if (!d) return v;
+      d._dateOnly = false;
+      return d;
+    }
+    case 'time': {
+      // As JavaRosa's TimeData: a time of day (on 1970-01-01), so times compare in order.
+      const m = /^(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(Z|[+-]\d{2}:?\d{2})?$/.exec(v.trim());
+      if (!m) return v;
+      const d = new Date(1970, 0, 1, +m[1], +m[2], +(m[3] || 0), +`0.${m[4] || 0}` * 1000);
+      d._timeText = v;
+      return d;
+    }
+    default:
+      return v;
+  }
+}
+
+export class XPathError extends Error {}
+
+// JavaRosa's unpack(): a nodeset used where one value is needed.
+function unpack(v) {
+  if (!isNodeSet(v)) return v;
+  if (!v.length) return '';
+  if (v.length > 1) {
+    const what = v[0].type === 'element' ? v[0].name : 'value';
+    throw new XPathError(`This field is repeated: ${what} (${v.length} values). You may need to use the indexed-repeat() function to specify which value you want.`);
+  }
+  return nodeAtom(v[0]);
+}
+
+// A date or date-time that exists on the calendar (no 31 September).
+function parseDateStrict(s) {
+  const m = DATE_RE.exec(String(s).trim());
+  if (!m) return null;
+  const d = parseDate(s);
+  if (!d || +m[2] < 1 || +m[2] > 12 || +m[3] < 1 || +m[3] > new Date(+m[1], +m[2], 0).getDate()) return null;
+  if (!m[4]) d._dateOnly = true;
+  return d;
 }
 
 export function parseDate(s) {
@@ -301,7 +390,7 @@ function daysToDate(days) {
 const isNodeSet = (v) => Array.isArray(v);
 
 export function toStr(v) {
-  if (isNodeSet(v)) return v.length ? stringValue(v[0]) : '';
+  if (isNodeSet(v)) v = unpack(v);
   if (typeof v === 'string') return v;
   if (typeof v === 'boolean') return v ? 'true' : 'false';
   if (typeof v === 'number') {
@@ -311,33 +400,37 @@ export function toStr(v) {
     return String(parseFloat(v.toPrecision(15)));
   }
   if (v instanceof Date) {
+    if (v._timeText) return v._timeText; // a time question's value reads as written
     const midnight = v.getHours() === 0 && v.getMinutes() === 0 && v.getSeconds() === 0 && v.getMilliseconds() === 0;
     return midnight && v._dateOnly !== false ? formatDate(v) : formatDateTime(v);
   }
   return String(v ?? '');
 }
 
+// As JavaRosa's toNumeric(): text is a number only if it is made of digits, '-' and '.'
+// (a decimal comma counts as a point); dates are numbers only when they are date values,
+// e.g. a date question or date(), not text that looks like a date.
 export function toNum(v) {
+  if (isNodeSet(v)) v = unpack(v);
   if (typeof v === 'number') return v;
   if (typeof v === 'boolean') return v ? 1 : 0;
   if (v instanceof Date) return dateToDays(v);
-  const s = toStr(v).trim();
-  if (s === '') return NaN;
-  if (/^[+-]?(\d+\.?\d*|\.\d+)$/.test(s)) return Number(s);
-  const d = parseDate(s);
-  if (d) return dateToDays(d);
-  return NaN;
+  const s = String(v ?? '').replace(/,/g, '.').trim();
+  if (!/^-?(\d+\.?\d*|\.\d+)$/.test(s)) return NaN;
+  return Number(s);
 }
 
+// As JavaRosa's toBoolean(): a path is true when its (single) value is not empty.
 export function toBool(v) {
-  if (isNodeSet(v)) return v.length > 0;
+  if (isNodeSet(v)) v = unpack(v);
   if (typeof v === 'boolean') return v;
-  if (typeof v === 'number') return v !== 0 && !Number.isNaN(v);
+  if (typeof v === 'number') return Math.abs(v) > 1e-12 && !Number.isNaN(v);
   if (v instanceof Date) return true;
-  return String(v).length > 0;
+  return String(v ?? '').length > 0;
 }
 
 function toDate(v) {
+  if (isNodeSet(v)) v = unpack(v);
   if (v instanceof Date) return v;
   if (typeof v === 'number') return daysToDate(v);
   const s = toStr(v);
@@ -346,13 +439,14 @@ function toDate(v) {
   return parseDate(s);
 }
 
+// As JavaRosa (XPathEqExpr / XPathCmpExpr): = and != compare as booleans if either side is
+// one, else as numbers if either side is one, else as text; < > <= >= compare numbers.
 function compareAtomic(op, a, b) {
   if (op === '=' || op === '!=') {
     let eq;
     if (typeof a === 'boolean' || typeof b === 'boolean') eq = toBool(a) === toBool(b);
-    else if (typeof a === 'number' || typeof b === 'number' || a instanceof Date || b instanceof Date) {
-      eq = toNum(a) === toNum(b);
-    } else eq = toStr(a) === toStr(b);
+    else if (typeof a === 'number' || typeof b === 'number') eq = Math.abs(toNum(a) - toNum(b)) < 1e-12;
+    else eq = toStr(a) === toStr(b);
     return op === '=' ? eq : !eq;
   }
   const x = toNum(a);
@@ -370,19 +464,9 @@ function compareAtomic(op, a, b) {
   return false;
 }
 
+// JavaRosa compares single values: a path matching several nodes is an error there.
 function compare(op, a, b) {
-  if (isNodeSet(a) && isNodeSet(b)) {
-    return a.some((x) => b.some((y) => compareAtomic(op, stringValue(x), stringValue(y))));
-  }
-  if (isNodeSet(a)) {
-    if (typeof b === 'boolean') return compareAtomic(op, toBool(a), b);
-    return a.some((x) => compareAtomic(op, stringValue(x), b));
-  }
-  if (isNodeSet(b)) {
-    if (typeof a === 'boolean') return compareAtomic(op, a, toBool(b));
-    return b.some((y) => compareAtomic(op, a, stringValue(y)));
-  }
-  return compareAtomic(op, a, b);
+  return compareAtomic(op, unpack(a), unpack(b));
 }
 
 // ---------------------------------------------------------------------------
@@ -530,12 +614,9 @@ function ev(ast, ctx) {
       return ctx.vars?.[ast.name] ?? '';
     case 'neg':
       return -toNum(ev(ast.e, ctx));
-    case 'union': {
-      const a = ev(ast.l, ctx);
-      const b = ev(ast.r, ctx);
-      if (!isNodeSet(a) || !isNodeSet(b)) throw new Error('Union of non-node-sets');
-      return dedupe([...a, ...b]);
-    }
+    case 'union':
+      // JavaRosa (ODK Collect) doesn't evaluate unions: XPathUnionExpr always throws.
+      throw new XPathError('ODK Collect does not support the union operator "|" (nodeset union operation)');
     case 'bin':
       return evBinary(ast, ctx);
     case 'fn':
@@ -588,6 +669,8 @@ function applyPredicates(nodes, preds, ctx, reverse = false) {
 
 const REVERSE_AXES = new Set(['ancestor', 'ancestor-or-self', 'preceding-sibling']);
 
+const COLLECT_AXES = new Set(['child', 'attribute', 'self', 'parent']);
+
 function evPath(ast, ctx) {
   let nodes;
   if (ast.filter) {
@@ -610,6 +693,9 @@ function evPath(ast, ctx) {
   const ancestry = ast.abs && !ast.filter ? new Set(axisNodes('ancestor-or-self', ctx.current)) : null;
 
   ast.steps.forEach((step, stepIndex) => {
+    // JavaRosa supports only child, attribute, self (.) and parent (..) steps.
+    if (!COLLECT_AXES.has(step.axis)) throw new XPathError(step.axis === 'descendant-or-self' ? 'ODK Collect does not support "//" in paths' : `ODK Collect does not support the ${step.axis}:: axis`);
+    if (step.test.kind !== 'name' && step.test.kind !== 'node') throw new XPathError(`ODK Collect does not support ${step.test.kind}() in paths`);
     const next = [];
     for (const n of nodes) {
       let found = axisNodes(step.axis, n).filter((c) => matchesTest(c, step.test, step.axis));
@@ -653,7 +739,7 @@ function selectChildPath(base, names) {
 function flattenNums(args) {
   const out = [];
   for (const a of args) {
-    if (isNodeSet(a)) for (const n of a) out.push(toNum(stringValue(n)));
+    if (isNodeSet(a)) for (const n of a) out.push(toNum(nodeAtom(n)));
     else out.push(toNum(a));
   }
   return out;
@@ -722,6 +808,13 @@ function haversine(a, b) {
   return 2 * R * Math.asin(Math.sqrt(h));
 }
 
+// JavaRosa's toLongHash(): the first 8 bytes of the text's SHA-256, as a signed 64-bit number.
+function longHash(text) {
+  if (text === '') return 0;
+  const hex = digest(text, 'SHA-256', 'hex').slice(0, 16);
+  return Number(BigInt.asIntN(64, BigInt('0x' + hex)));
+}
+
 function parsePoints(args) {
   const parts = [];
   for (const a of args) {
@@ -733,9 +826,32 @@ function parsePoints(args) {
     .filter((p) => p.length >= 2 && !p.slice(0, 2).some(Number.isNaN));
 }
 
+// Argument counts JavaRosa (ODK Collect) accepts: [min, max]. Other counts make Collect
+// refuse the expression.
+const ARITY = {
+  if: [3, 3], coalesce: [2, 2], true: [0, 0], false: [0, 0], boolean: [1, 1], number: [1, 1], int: [1, 1], round: [1, 2],
+  string: [1, 1], date: [1, 1], 'date-time': [1, 1], 'decimal-date-time': [1, 1], 'decimal-time': [1, 1], not: [1, 1],
+  'boolean-from-string': [1, 1], 'format-date': [2, 2], 'format-date-time': [2, 2], abs: [1, 1], acos: [1, 1], asin: [1, 1],
+  atan: [1, 1], atan2: [2, 2], cos: [1, 1], exp: [1, 1], exp10: [1, 1], log: [1, 1], log10: [1, 1], pi: [0, 0], sin: [1, 1],
+  sqrt: [1, 1], tan: [1, 1], selected: [2, 2], 'is-selected': [2, 2], 'count-selected': [1, 1], 'selected-at': [2, 2],
+  count: [1, 1], 'count-non-empty': [1, 1], sum: [1, 1], today: [0, 0], now: [0, 0], join: [1, Infinity], substr: [2, 3],
+  'substring-before': [2, 2], 'substring-after': [2, 2], translate: [3, 3], contains: [2, 2], 'starts-with': [2, 2],
+  'ends-with': [2, 2], 'string-length': [0, 1], 'normalize-space': [0, 1], checklist: [2, Infinity],
+  'weighted-checklist': [2, Infinity], regex: [2, 2], random: [0, 0], once: [1, 1], uuid: [0, 1], pow: [2, 2], area: [1, 1],
+  digest: [2, 3], position: [0, 1], randomize: [1, 2], geofence: [2, 2], 'base64-decode': [1, 1], 'enclosed-area': [1, 1],
+};
+// Functions this tester knows (some forms use them for Enketo) that ODK Collect doesn't have.
+const NOT_IN_COLLECT = new Set(['floor', 'ceiling', 'last', 'name', 'local-name', 'lang', 'substring', 'lower-case', 'upper-case', 'trim', 'decimal-date']);
+
 function callFunction(ast, ctx) {
   const name = localOf(ast.name);
   const argAsts = ast.args;
+  if (NOT_IN_COLLECT.has(name)) throw new XPathError(`ODK Collect does not support the function ${name}()`);
+  const arity = ARITY[name];
+  if (arity && (argAsts.length < arity[0] || argAsts.length > arity[1])) {
+    throw new XPathError(`${name}() takes ${arity[0] === arity[1] ? arity[0] : arity[1] === Infinity ? `at least ${arity[0]}` : `${arity[0]} to ${arity[1]}`} argument${arity[1] === 1 ? '' : 's'} in ODK Collect, not ${argAsts.length}`);
+  }
+  if (name === 'indexed-repeat' && ![3, 5, 7, 9, 11].includes(argAsts.length)) throw new XPathError(`indexed-repeat() takes 3, 5, 7, 9 or 11 arguments, not ${argAsts.length}`);
   const A = () => argAsts.map((a) => ev(a, ctx));
   const arg = (i) => ev(argAsts[i], ctx);
 
@@ -793,7 +909,7 @@ function callFunction(ast, ctx) {
     }
     case 'count-non-empty': {
       const ns = arg(0);
-      return isNodeSet(ns) ? ns.filter((n) => stringValue(n) !== '').length : 0;
+      return isNodeSet(ns) ? ns.filter((n) => toStr(nodeAtom(n)) !== '').length : 0;
     }
     case 'name':
     case 'local-name': {
@@ -803,24 +919,27 @@ function callFunction(ast, ctx) {
     }
     case 'sum': {
       const ns = arg(0);
-      return isNodeSet(ns) ? ns.reduce((s, n) => s + toNum(stringValue(n)), 0) : toNum(ns);
+      // As in ODK Collect (JavaRosa): blank and non-numeric values are skipped, not NaN.
+      if (!isNodeSet(ns)) return toNum(ns);
+      return ns.reduce((s, n) => {
+        const v = toNum(nodeAtom(n));
+        return Number.isNaN(v) ? s : s + v;
+      }, 0);
     }
 
     // --- string --------------------------------------------------------------
     case 'string':
       return toStr(argAsts.length ? arg(0) : [ctx.node]);
-    case 'concat':
-      return A()
-        .map((v) => (isNodeSet(v) ? v.map(stringValue).join('') : toStr(v)))
-        .join('');
+    case 'concat': {
+      // As JavaRosa: concat(nodeset) joins all its values; otherwise each argument is one value.
+      const vals = A();
+      if (vals.length === 1 && isNodeSet(vals[0])) return vals[0].map((n) => toStr(nodeAtom(n))).join('');
+      return vals.map((v) => toStr(v)).join('');
+    }
     case 'join': {
       const [sep, ...rest] = A();
-      const parts = [];
-      for (const v of rest) {
-        if (isNodeSet(v)) parts.push(...v.map(stringValue));
-        else parts.push(toStr(v));
-      }
-      return parts.join(toStr(sep));
+      if (rest.length === 1 && isNodeSet(rest[0])) return rest[0].map((n) => toStr(nodeAtom(n))).join(toStr(sep));
+      return rest.map((v) => toStr(v)).join(toStr(sep));
     }
     case 'starts-with':
       return toStr(arg(0)).startsWith(toStr(arg(1)));
@@ -878,8 +997,71 @@ function callFunction(ast, ctx) {
       return new RegExp(toStr(arg(1))).test(toStr(arg(0)));
     case 'uuid':
       return uuid();
+    case 'geofence': {
+      // As JavaRosa: is the point inside the geoshape (which repeats its first point last)?
+      const [lat, lon] = toStr(arg(0)).trim().split(/\s+/).map(Number);
+      const poly = parsePoints([arg(1)]);
+      let inside = false;
+      for (let i = 1; i < poly.length; i++) {
+        const [y1, x1] = poly[i - 1];
+        const [y2, x2] = poly[i];
+        if (y2 > lat !== y1 > lat && lon < ((x1 - x2) * (lat - y2)) / (y1 - y2) + x2) inside = !inside;
+      }
+      return inside;
+    }
+    case 'base64-decode': {
+      try {
+        return new TextDecoder().decode(Uint8Array.from(atob(toStr(arg(0)).trim()), (c) => c.charCodeAt(0)));
+      } catch {
+        return '';
+      }
+    }
+    case 'randomize': {
+      // As JavaRosa: a Fisher-Yates shuffle; with a seed, driven by the Park-Miller generator
+      // (so a seeded order is the same as in Collect).
+      const ns = arg(0);
+      if (!isNodeSet(ns)) throw new XPathError('First argument to randomize must be a nodeset');
+      let next;
+      if (argAsts.length > 1) {
+        const sv = arg(1);
+        let seed = toNum(sv);
+        if (Number.isNaN(seed)) seed = longHash(toStr(sv));
+        else seed = Math.trunc(seed);
+        const M = 2147483647;
+        let x = Number(seed) % M;
+        if (x <= 0) x += M - 1;
+        next = () => {
+          x = (x * 16807) % M;
+          return (Math.trunc(x) - 1) / (M - 1);
+        };
+      } else next = ctx.random || Math.random;
+      const out = new Array(ns.length);
+      for (let i = 0; i < ns.length; i++) {
+        const j = Math.trunc(next() * (i + 1));
+        if (j !== i) out[i] = out[j];
+        out[j] = ns[i];
+      }
+      return Object.assign(out, { _ordered: true });
+    }
+    case 'weighted-checklist': {
+      const [min, max, ...rest] = A();
+      let flags, weights;
+      if (rest.length === 2 && isNodeSet(rest[0]) && isNodeSet(rest[1])) {
+        flags = rest[0].map(nodeAtom);
+        weights = rest[1].map(nodeAtom);
+        if (flags.length !== weights.length) throw new XPathError('weighted-checklist: nodesets not same length');
+      } else {
+        flags = rest.filter((_, i) => i % 2 === 0);
+        weights = rest.filter((_, i) => i % 2 === 1);
+      }
+      let sum = 0;
+      flags.forEach((f, i) => {
+        if (toBool(f)) sum += toNum(weights[i]);
+      });
+      return sum >= toNum(min) && sum <= toNum(max);
+    }
     case 'digest':
-      return '';
+      return digest(toStr(arg(0)), toStr(arg(1)), argAsts.length > 2 ? toStr(arg(2)) : 'base64');
 
     // --- boolean -------------------------------------------------------------
     case 'boolean':
@@ -896,6 +1078,7 @@ function callFunction(ast, ctx) {
       const s = toStr(arg(0));
       return s === 'true' || s === '1';
     }
+    case 'is-selected':
     case 'selected':
       return splitSelected(arg(0)).includes(toStr(arg(1)).trim());
     case 'count-selected':
@@ -903,13 +1086,14 @@ function callFunction(ast, ctx) {
     case 'selected-at':
       return splitSelected(arg(0))[toNum(arg(1))] ?? '';
     case 'checklist': {
+      // As JavaRosa: checklist(min, max, nodeset) or checklist(min, max, v1, v2...); a value
+      // counts when it is true as a boolean; a negative min or max means no limit.
       const [min, max, ...rest] = A();
-      const n = rest
-        .flatMap((v) => (isNodeSet(v) ? v.map(stringValue) : [v]))
-        .filter((v) => (typeof v === 'string' ? v === 'true' || v === '1' : toBool(v))).length;
-      const lo = toNum(min);
-      const hi = toNum(max);
-      return (lo === -1 || n >= lo) && (hi === -1 || n <= hi);
+      const factors = rest.length === 1 && isNodeSet(rest[0]) ? rest[0].map(nodeAtom) : rest;
+      const n = factors.filter((v) => toBool(v)).length;
+      const lo = Math.trunc(toNum(min));
+      const hi = Math.trunc(toNum(max));
+      return (lo < 0 || n >= lo) && (hi < 0 || n <= hi);
     }
 
     // --- number --------------------------------------------------------------
@@ -926,7 +1110,10 @@ function callFunction(ast, ctx) {
     case 'round': {
       const x = toNum(arg(0));
       if (argAsts.length < 2) return Math.round(x);
-      const f = 10 ** toNum(arg(1));
+      const places = Math.trunc(toNum(arg(1))); // as JavaRosa: the places are an integer
+      if (!Number.isFinite(x)) return x;
+      if (Math.abs(places) > 30) return NaN;
+      const f = 10 ** places;
       return Math.round(x * f) / f;
     }
     case 'abs':
@@ -955,21 +1142,23 @@ function callFunction(ast, ctx) {
     case 'pi':
       return Math.PI;
     case 'min': {
-      const xs = flattenNums(A());
-      return xs.length && !xs.some(Number.isNaN) ? Math.min(...xs) : NaN;
+      // Blank values are skipped (JavaRosa); NaN only when nothing is left.
+      const xs = flattenNums(A()).filter((x) => !Number.isNaN(x));
+      return xs.length ? Math.min(...xs) : NaN;
     }
     case 'max': {
-      const xs = flattenNums(A());
-      return xs.length && !xs.some(Number.isNaN) ? Math.max(...xs) : NaN;
+      const xs = flattenNums(A()).filter((x) => !Number.isNaN(x));
+      return xs.length ? Math.max(...xs) : NaN;
     }
     case 'random':
-      return Math.random();
+      return ctx.random ? ctx.random() : Math.random();
     case 'distance': {
       const pts = parsePoints(A());
       let d = 0;
       for (let i = 1; i < pts.length; i++) d += haversine(pts[i - 1], pts[i]);
       return d;
     }
+    case 'enclosed-area':
     case 'area': {
       const pts = parsePoints(A());
       if (pts.length < 3) return 0;
@@ -997,19 +1186,50 @@ function callFunction(ast, ctx) {
     }
     case 'date':
     case 'date-time': {
-      const d = toDate(arg(0));
-      return d ?? '';
+      // As JavaRosa's toDate(): numbers are days since 1970-01-01 (whole days for date());
+      // text must be a valid date or date-time ('' stays ''); anything else is an error.
+      let v = unpack(arg(0));
+      if (typeof v === 'number') {
+        if (Number.isNaN(v)) return v;
+        if (!Number.isFinite(v) || Math.abs(v) > 2147483647) throw new XPathError(`The value "${v}" is out of range for representing a date.`);
+        const d = daysToDate(name === 'date' ? Math.trunc(v) : v);
+        d._dateOnly = name === 'date';
+        return d;
+      }
+      if (v instanceof Date) {
+        if (name === 'date-time') return v;
+        const d = new Date(v.getFullYear(), v.getMonth(), v.getDate());
+        d._dateOnly = true;
+        return d;
+      }
+      if (typeof v === 'string') {
+        if (v === '') return '';
+        const d = parseDateStrict(v);
+        if (!d) throw new XPathError(`The value "${v}" can't be converted to a date.`);
+        return d;
+      }
+      throw new XPathError(`The value "${toStr(v)}" can't be converted to a date.`);
     }
-    case 'decimal-date':
-    case 'decimal-date-time': {
-      const d = toDate(arg(0));
-      return d ? dateToDays(d) : NaN;
-    }
+    case 'decimal-date-time':
     case 'decimal-time': {
-      const s = toStr(arg(0));
-      const m = /^(\d{2}):(\d{2})(?::(\d{2}))?/.exec(s);
-      if (!m) return NaN;
-      return (+m[1] * 3600 + +m[2] * 60 + +(m[3] || 0)) / 86400;
+      // As JavaRosa's toDecimalDateTime(): days since 1970-01-01 (decimal-time: only the time
+      // of day, as a fraction of a day).
+      const v = unpack(arg(0));
+      let days;
+      if (typeof v === 'number') {
+        if (Number.isNaN(v)) return v;
+        if (!Number.isFinite(v) || Math.abs(v) > 2147483647) throw new XPathError(`The value "${v}" is out of range for representing a date.`);
+        days = v;
+      } else if (v instanceof Date) days = dateToDays(v);
+      else if (typeof v === 'string') {
+        if (v === '') return '';
+        const t = /^(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?$/.exec(v.trim());
+        if (name === 'decimal-time' && t) return (+t[1] * 3600 + +t[2] * 60 + +(t[3] || 0) + +`0.${t[4] || 0}`) / 86400;
+        const d = parseDateStrict(v);
+        if (!d) throw new XPathError(`The value "${v}" can't be converted to a date.`);
+        days = dateToDays(d);
+      } else throw new XPathError(`The value "${toStr(v)}" can't be converted to a date.`);
+      return name === 'decimal-time' ? days - Math.floor(days) : days;
     }
     case 'format-date':
     case 'format-date-time':

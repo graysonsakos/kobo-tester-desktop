@@ -6,17 +6,40 @@
 //   session.validateAll(); session.toXML();
 
 import { parseXML, stripWhitespace, serialize, Element } from './xml.js';
-import { evalExpr, evaluate, compile, toStr, toBool, toNum, formatDate, formatDateTime, parseDate } from './xpath.js';
+import { evalExpr, evaluate, compile, docHooks, toStr, toBool, toNum, formatDate, formatDateTime, parseDate } from './xpath.js';
 import { fileNameFromSrc } from './external.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
+// Element names and parents don't change once a node is in a document, so a node's path is
+// computed once (this is hot: every bind lookup and relevance check needs it).
+const pathCache = new WeakMap();
 export function genericPath(node) {
+  let p = pathCache.get(node);
+  if (p !== undefined) return p;
   const names = [];
-  for (let n = node; n && n.type === 'element' && n.name !== '#document'; n = n.parent) names.unshift(n.localName);
-  return '/' + names.join('/');
+  let n = node;
+  for (; n && n.type === 'element' && n.name !== '#document'; n = n.parent) names.unshift(n.localName);
+  p = '/' + names.join('/');
+  if (n && n.name === '#document') pathCache.set(node, p); // only cache attached nodes
+  return p;
+}
+
+// What a calculation reads: the names it mentions (a superset: function names come along),
+// and whether it can change without any of them changing (time, randomness, "..").
+const calcRefCache = new Map();
+function calcRefs(expr) {
+  let r = calcRefCache.get(expr);
+  if (!r) {
+    r = {
+      names: new Set(expr.match(/[A-Za-z_][\w.-]*/g) || []),
+      volatile: /\b(now|today|random|uuid|once)\s*\(|\.\.(?!\/)/.test(expr),
+    };
+    calcRefCache.set(expr, r);
+  }
+  return r;
 }
 
 function normPath(p) {
@@ -251,7 +274,13 @@ export class XForm {
 export class FormSession {
   // externalData: { instanceIdOrFileBaseName: rootElement } built from media files (external.js).
   // itemsets: root element of itemsets.csv (select_one_external), if available.
-  constructor(form, { now, deviceId = 'kobo-tester-desktop', username = '', language, existingXml, externalData = {}, itemsets = null } = {}) {
+  constructor(form, { now, random, deviceId = 'kobo-tester-desktop', username = '', language, existingXml, externalData = {}, itemsets = null } = {}) {
+    this.bindCache = new WeakMap();
+    this.hiddenMemo = new Map();
+    this.hiding = new Set();
+    this.isHiddenFn = (node) => this.isHidden(node);
+    this.inRepeatCache = new WeakMap();
+    this.random = random; // optional seeded source for random(); Math.random otherwise
     this.form = form;
     this.now = now || (() => new Date());
     this.deviceId = deviceId;
@@ -278,6 +307,7 @@ export class FormSession {
     const root = form.primary.clone();
     this.doc = wrapDocument(root);
     this.root = root;
+    docHooks.set(this.doc, { isHidden: this.isHiddenFn, typeOf: (node) => this.bindFor(node)?.type });
     this.templates = new Map();
     for (const path of form.repeatPaths) {
       const nodes = this.nodesAt(path);
@@ -313,7 +343,12 @@ export class FormSession {
   }
 
   bindFor(node) {
-    return this.form.bind(genericPath(node));
+    let b = this.bindCache.get(node);
+    if (b === undefined) {
+      b = this.form.bind(genericPath(node));
+      if (node.parent) this.bindCache.set(node, b);
+    }
+    return b;
   }
 
   ctx(node) {
@@ -323,10 +358,36 @@ export class FormSession {
       root: this.doc,
       instances: this.instances,
       now: this.now,
+      random: this.random,
       choiceName: (value, path) => this.choiceName(value, path, node),
       itext: (id) => this.itextText(id, node),
       pulldata: (...args) => this.pulldata(...args),
     };
+  }
+
+  // Is this node of the form non-relevant (itself or a group around it)? Used so that
+  // expressions read such nodes as empty, as Collect does. Cached until the data changes.
+  // (A relevance condition that ends up reading its own node reads it as relevant.)
+  isHidden(node) {
+    if (node.type !== 'element') return false;
+    const memo = this.hiddenMemo;
+    if (memo.has(node)) return !memo.get(node);
+    if (this.hiding.has(node)) return false;
+    this.hiding.add(node);
+    try {
+      return !this.isRelevant(node, memo);
+    } finally {
+      this.hiding.delete(node);
+    }
+  }
+
+  // The relevance cache, for scans of the form (valid until the data changes).
+  relevanceMemo() {
+    return this.hiddenMemo;
+  }
+
+  dataChanged() {
+    if (this.hiddenMemo.size) this.hiddenMemo = new Map();
   }
 
   // pulldata('file', 'column', 'key_column', key): looks the key up in a CSV loaded from the form media.
@@ -431,7 +492,7 @@ export class FormSession {
       return control.items.map((it) => ({ value: it.value, label: this.renderParts(it.label, node) || it.value, media: this.labelMedia(it.label) }));
     }
     const { nodeset, valueRef, labelRef } = control.itemset;
-    const items = this.safeEval(nodeset, node, [], 'choice filter');
+    const items = this.itemsetNodes(nodeset, node);
     if (!Array.isArray(items)) return [];
     const out = [];
     for (const item of items) {
@@ -443,6 +504,40 @@ export class FormSession {
       out.push({ value, label: label || value });
     }
     return out;
+  }
+
+  // The items an itemset's nodeset selects. Filters over long lists (e.g. thousands of admin
+  // areas) are slow and get evaluated on every recalculation through jr:choice-name(), so the
+  // result is cached for as long as the form values the filter reads stay the same. Only
+  // filters that read nothing but absolute paths into the form are cached; anything with
+  // current(), relative steps out of the item, variables or volatile functions is evaluated
+  // every time.
+  itemsetNodes(nodeset, node) {
+    if (!this._itemsetPlans) {
+      this._itemsetPlans = new Map();
+      this._itemsetCache = new Map();
+    }
+    let plan = this._itemsetPlans.get(nodeset);
+    if (plan === undefined) {
+      plan = null;
+      const root = this.root.localName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (/^\s*instance\s*\(/.test(nodeset) && !/current\s*\(|\.\.|\$|random|now\s*\(|today\s*\(|uuid|once\s*\(|pulldata|indexed-repeat/.test(nodeset)) {
+        plan = [...new Set(nodeset.match(new RegExp(`/${root}(?:/[\\w.:-]+)+`, 'g')) || [])];
+      }
+      this._itemsetPlans.set(nodeset, plan);
+    }
+    if (!plan) return this.safeEval(nodeset, node, [], 'choice filter');
+    const key = nodeset + '\u0000' + plan.map((ref) => {
+      const v = this.safeEval(ref, node, [], 'choice filter');
+      return Array.isArray(v) ? v.map((n) => n.textContent).join('\u0001') : toStr(v);
+    }).join('\u0000');
+    let items = this._itemsetCache.get(key);
+    if (!items) {
+      items = this.safeEval(nodeset, node, [], 'choice filter');
+      if (this._itemsetCache.size > 2000) this._itemsetCache.clear();
+      this._itemsetCache.set(key, items);
+    }
+    return items;
   }
 
   // select_one_external: evaluate the query against the list from itemsets.csv.
@@ -582,12 +677,60 @@ export class FormSession {
 
   // ---- state --------------------------------------------------------------
 
-  isRelevant(node) {
-    for (let n = node; n && n !== this.doc; n = n.parent) {
-      const b = this.bindFor(n);
-      if (b?.relevant && !toBool(this.safeEval(b.relevant, n, true, 'relevant'))) return false;
+  // memo (a Map, optional): reuse ancestors' relevance within one scan of the form, while
+  // the data doesn't change.
+  isRelevant(node, memo) {
+    if (!memo) {
+      for (let n = node; n && n !== this.doc; n = n.parent) {
+        const b = this.bindFor(n);
+        if (b?.relevant && !toBool(this.safeEval(b.relevant, n, true, 'relevant'))) return false;
+      }
+      return true;
     }
-    return true;
+    const chain = [];
+    let ok = true;
+    for (let n = node; n && n !== this.doc; n = n.parent) {
+      if (memo.has(n)) {
+        ok = memo.get(n);
+        break;
+      }
+      chain.push(n);
+    }
+    for (let i = chain.length - 1; i >= 0; i--) {
+      const n = chain[i];
+      if (ok) {
+        const b = this.bindFor(n);
+        if (b?.relevant) {
+          // Many sections share a condition (e.g. "consent = yes"). Outside repeats, one
+          // that reads only absolute paths gives the same answer wherever it is evaluated.
+          const shared = !this.inRepeat(n) && !/(^|[^\w)\]])\.|current\s*\(|position\s*\(/.test(b.relevant.replace(/'[^']*'|"[^"]*"/g, "''"));
+          const key = shared ? '\u0000' + b.relevant : null;
+          if (shared && memo.has(key)) ok = memo.get(key);
+          else {
+            ok = toBool(this.safeEval(b.relevant, n, true, 'relevant'));
+            if (shared) memo.set(key, ok);
+          }
+        }
+      }
+      memo.set(n, ok);
+    }
+    return ok;
+  }
+
+  // Is the node inside a repeat entry? (Cached: a node never moves.)
+  inRepeat(node) {
+    let r = this.inRepeatCache.get(node);
+    if (r === undefined) {
+      r = false;
+      for (let n = node; n && n.type === 'element' && n.name !== '#document'; n = n.parent) {
+        if (this.form.repeatPaths.has(genericPath(n))) {
+          r = true;
+          break;
+        }
+      }
+      if (node.parent) this.inRepeatCache.set(node, r);
+    }
+    return r;
   }
 
   relevantExpr(expr, node) {
@@ -611,26 +754,77 @@ export class FormSession {
 
   setValue(node, value) {
     node.value = value;
-    this.recalculate();
+    this.recalculate(node.localName);
+  }
+
+  // Names of the nodes whose visibility depends on a field with this name (they read as empty
+  // while hidden, so calculations reading them must be redone when it changes).
+  hiddenByName(name) {
+    if (!this.form._hiddenBy) {
+      const map = new Map();
+      const paths = [...this.form.binds.keys()];
+      for (const b of this.form.binds.values()) {
+        if (!b.relevant) continue;
+        const under = paths.filter((p) => p === b.nodeset || p.startsWith(b.nodeset + '/')).map((p) => p.slice(p.lastIndexOf('/') + 1));
+        for (const n of calcRefs(b.relevant).names) {
+          if (!map.has(n)) map.set(n, new Set());
+          for (const u of under) map.get(n).add(u);
+        }
+      }
+      this.form._hiddenBy = map;
+    }
+    return this.form._hiddenBy.get(name);
   }
 
   // Run calculations (several passes so chains settle), repeat counts, etc.
-  recalculate() {
+  // changedName: after one answer changed, only calculations that mention it (and then the
+  // ones that mention those) are re-run. A change in repeat entries re-runs everything.
+  recalculate(changedName) {
+    this.dataChanged();
+    let dirty = changedName && !this.fullRecalc ? new Set([changedName]) : null;
+    const markDirty = (name) => {
+      if (!dirty) return;
+      dirty.add(name);
+      const hidden = this.hiddenByName(name);
+      if (hidden) for (const n of hidden) dirty.add(n);
+    };
+    if (dirty) markDirty(changedName);
     for (let pass = 0; pass < 5; pass++) {
-      let changed = this.syncRepeatCounts();
+      // Relevance is cached per pass: a calculation that changes it shows up in the next pass.
+      if (pass) this.dataChanged();
+      const structural = this.syncRepeatCounts();
+      if (structural) this.dataChanged();
+      if (structural) dirty = null;
+      const changedNow = new Set();
+      let changed = structural;
       for (const node of this.root.descendants()) {
         const b = this.bindFor(node);
         if (!b?.calculate || node.elements.length) continue;
         // Don't regenerate random identifiers on every keystroke.
         if (node.value !== '' && /\b(uuid|random)\s*\(/.test(b.calculate)) continue;
+        if (dirty) {
+          const r = calcRefs(b.calculate);
+          if (!r.volatile) {
+            let hit = false;
+            for (const n of dirty) if (r.names.has(n)) { hit = true; break; }
+            if (!hit) continue;
+          }
+        }
         const v = this.safeEval(b.calculate, node, '', 'calculation');
         const s = this.formatValue(v, b.type);
         if (s !== node.value) {
           node.value = s;
           changed = true;
+          changedNow.add(node.localName);
+          markDirty(node.localName); // later calculations in this pass that read it
         }
       }
       if (!changed) break;
+      // Earlier calculations that read something changed late in the pass.
+      if (dirty) {
+        dirty = new Set();
+        for (const n of changedNow) markDirty(n);
+      }
     }
   }
 

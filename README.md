@@ -20,6 +20,7 @@ Good for very large forms that run up against limits of KoboToolBox's Enketo onl
   - multiple languages (switch with the language menu)
 - **Data panel.** Shows the live instance XML, every validation problem (click one to jump to it), any expression the engine couldn't evaluate, and the form's media files.
 - **Test scenarios.** Save a set of answers, for example a household roster of 6 (2 adults, 4 children), and load it into a new entry whenever you need it, including after the form is updated. You go straight to the part of the form you're testing. See [Test scenarios](#test-scenarios).
+- **Synthetic data.** Fill a form automatically, as many times as you like, with an **AI agent** that plays respondents you describe, or with **random valid answers** (brute force). You get a dataset in Kobo's CSV format and a report of what broke. See [Synthetic data](#synthetic-data-ai-agent-and-brute-force).
 - **Save test entries** as complete or draft, reopen and edit them, download each one as XML, or export them all to CSV.
 - **Import an XForm `.xml` file** or try the built-in sample form without a Kobo account.
 
@@ -81,6 +82,52 @@ Testing a long form shouldn't require refilling the household roster every time.
 
 Scenarios are kept separately from forms, so deleting and re-importing a form doesn't lose them.
 
+## Synthetic data (AI agent and brute force)
+
+Click **Synthetic data** next to a form on the Forms page. This is separate from filling the form by hand: runs are stored on their own and never mixed with your test entries.
+
+1. Pick a **method**:
+   - **AI agent** plays one respondent per interview. Describe the **respondent profiles** (e.g. "60% rural farming households, 40% displaced households in camps; about 1 in 10 refuses consent") and the **testing objectives** (e.g. "take every branch of the eligibility questions; try out-of-range ages to check the constraints; households with 15+ members"). The agent first writes a short brief for each interview that follows your profiles and objectives, then fills the form as that respondent.
+   - **Brute force** picks random answers that the form accepts. It needs no AI and runs entirely on your computer, so it's good for hundreds of interviews.
+2. Choose the **number of interviews**, the **fieldwork dates** and **interview length** (used for `start`, `end` and `today()`), and click **Start**. You can keep using the app while a run is going. Closing the window stops it.
+
+How the interviews are filled:
+- The form is walked like an enumerator would: only questions that are shown are answered, in order, and every answer goes through the form's own types, constraints, required fields, choice filters and repeat counts. A rejected answer isn't kept; the agent sees the form's message and tries again.
+- The agent decides how many entries each repeat gets (repeats with a `repeat_count` follow it).
+- If the agent doesn't answer a question, or keeps giving rejected answers, a random valid value is used instead, and the report says so.
+- If your objectives ask for it, the agent may deliberately try an invalid value (say age 150). If the form **accepts** it, that is reported as a finding.
+
+**The dataset:** each run writes CSV files like Kobo's CSV export with *XML values and headers*: group names in the headers (`hh/age`), a 1/0 column for each choice of a `select_multiple`, `_latitude`/`_longitude`/`_altitude`/`_precision` columns for geopoints, and `_id`, `_uuid`, `_submission_time`, `_status`, `__version__`, `_index` and so on at the end. Notes and the `meta` group are left out. Each **repeat group** gets its own CSV linked by `_parent_index`, like the sheets of Kobo's XLS export. The separator is `;` (Kobo's default) or `,`. **Download dataset (.zip)** on the run's report (or the ZIP link in the runs table) gives you all of a run's CSV files in one zip.
+
+**The report** lists, for each run:
+- **findings:** expression errors, required questions with no choices to pick from, questions where no value passes the constraint, invalid values the form accepted, problems left in a finished entry, and things the agent noticed (confusing wording, skip logic that shows a question that makes no sense for the respondent, a missing answer option…);
+- **coverage:** questions that were never answered in any interview (unreachable, or always skipped) and choices never picked;
+- every interview with its brief, its answers (including rejected ones) and an **Open in form** button that loads it into the form as a new, unsaved entry.
+
+### Choosing the AI model
+
+Set this up in **Settings › AI agent**. Pick a provider, paste its API key, then click **List models** to see the models your key can use and pick one:
+
+| Provider | API key from | Notes |
+|---|---|---|
+| **Claude (Anthropic)** | console.anthropic.com › API keys, or `ANTHROPIC_API_KEY` | Default model `claude-opus-5-5` at *low* effort, enough for filling in answers; planning the interviews uses at least *medium*. The form description is cached, so later interviews in a run cost less. |
+| **OpenAI** | platform.openai.com › API keys, or `OPENAI_API_KEY` | The model must support structured outputs (JSON schema). |
+| **Google Gemini** | aistudio.google.com › Get API key, or `GEMINI_API_KEY` / `GOOGLE_API_KEY` | |
+| **Other OpenAI-compatible API** | depends on the service | Any service with an OpenAI-style `/chat/completions` endpoint: OpenRouter (`https://openrouter.ai/api/v1`), Groq (`https://api.groq.com/openai/v1`), Mistral (`https://api.mistral.ai/v1`), Azure OpenAI (`https://YOUR-RESOURCE.openai.azure.com/openai/v1`), DeepSeek, Together, or a local server such as LM Studio (`http://localhost:1234/v1`) or vLLM. Give the base URL, the key if the service needs one, and the model name. If the service doesn't support JSON-schema output, plain JSON mode is used instead. |
+| **Ollama** | none | Install [Ollama](https://ollama.com) and pull a model (e.g. `ollama pull qwen3:14b`). Nothing leaves your computer. Larger models follow the form more reliably; raise the context window if your form is long. |
+
+**Planning model (optional).** A run has two kinds of requests: planning, which happens once per run (the interview briefs, each household's members, and finding the roster questions), and filling in the interviews, turn by turn, which is most of the requests. Under the model there is a separate **Planning model** (and, for Claude, **Planning effort**) so planning can use a stronger model than filling, e.g. `claude-opus-5-5` at *high* effort to plan and `claude-sonnet-5-5` or `claude-haiku-5-5` at *low* effort to fill. Leave it blank to plan with the interview model. It is saved per provider, and the run's report shows which model planned it.
+
+Each provider's key is saved separately, so you can switch providers without re-entering keys. Keys are stored in `config.json` and only sent to the provider they belong to. With any provider except Ollama (or a local OpenAI-compatible server), the form's questions and the generated answers are sent to that provider.
+
+**Go deeper into the form (brute force).** Purely random answers rarely get past screening questions: one "no consent" or "not at home" and the interview is over. The *Go deeper* slider (default 80%) sets how often brute force looks ahead instead: for a question the form branches on, it tries each kind of answer and keeps the one that leaves the most of the form still to answer, and repeat groups get at least one entry. At 0% every answer is random; at 100% screen-out answers are almost never picked; in between you get mostly long interviews with some screen-outs and skipped sections. The lookahead only sees one question ahead, so a gate that depends on several answers together is still reached less often. Looking ahead makes brute force slower on long forms (on a 2,400-question form at 80%: about 4× the time per answer of purely random answers, and interviews are 3–4× longer, so roughly 10 s instead of 1 s per interview).
+
+**Plan each household's members up front (AI agent, on by default).** On forms with a household roster, most turns go on the same few questions for every member. With this setting the run first asks the model once which roster questions record a member's name, age, sex, relationship and birth year/month, which choice codes mean what, and in what order the form wants members listed (e.g. respondent first, then the head). The planner then lists each interview's members along with its brief, and those roster answers are entered directly from the plan instead of being asked turn by turn; the agent sees the household in its brief and answers everything else. A planned answer waits until the questions it depends on are answered (a relationship list filtered by "are you the head?", for example), and if the form rejects it, the question goes to the agent as usual (reported as *Planned answer rejected*). Mappings the model gets wrong about the form (a question or repeat that doesn't exist, a choice value not in the list) are dropped. Answers from the plan show as `plan` in each interview's answer list.
+
+**Long forms.** The agent gets an outline of the whole form plus the questions currently on screen. For very long forms (more than about 120,000 characters of outline, e.g. 2,000+ questions) the outline is shortened to section names, their conditions and question names; each question still comes with its full text and choices when it is asked. Older turns of the conversation are replaced by a recap of the answers so far. A long interview can still take dozens of requests, so try a few interviews first and raise **Max turns** in Advanced if interviews hit the limit. The note under that setting shows how many questions the form has and, after an AI run, how many answers per turn it actually averaged (often 5–10 on forms with rosters and cascading lists), so you can set the limit to roughly the answers a full interview needs divided by that number.
+
+Use **Save & test** to check the connection. In **Advanced** on the run page you can set how many interviews run at the same time, how many questions the agent sees per turn, a random seed (the same seed with brute force gives the same data, including the form's own `random()` calculations), the CSV separator and the `_submitted_by` name.
+
 ## External files (CSV / XML / GeoJSON)
 
 When you download or **Refresh** a form, the app also downloads:
@@ -90,17 +137,19 @@ When you download or **Refresh** a form, the app also downloads:
 
 If a file the form needs is missing, a yellow warning names it with an **Upload it** button. You can also use **Data panel → + Add or replace a media file** to try different lookup data or to supply files for an imported XForm. Files you add by hand are kept when you refresh from Kobo, unless Kobo has a file with the same name.
 
+
 ## Where things are stored
 
 Everything is stored in `~/.kobo-tester/` (on Windows: `C:\Users\<you>\.kobo-tester\`):
 
 ```
-config.json          server URL + API token (readable by your user account only)
+config.json          server URL + API token, AI settings (readable by your user account only)
 forms/<uid>.xml      downloaded XForms
 forms/<uid>.json     form metadata
 forms/<uid>.media/   the form's media files (CSV, XML, images...)
 submissions/<uid>/   your test entries (.xml + .json)
 scenarios/<id>.json  saved test scenarios (kept even if you delete the form)
+synthetic/<uid>/<run>/  synthetic-data runs: run.json, interviews/*.json, files/*.csv
 ```
 
 To use a different folder, set the `KOBO_TESTER_HOME` environment variable.
@@ -134,7 +183,7 @@ The *Release* GitHub Action runs the tests, builds the zip and publishes it on t
 ```
 Project layout:
 
-server.cjs            local HTTP server, Kobo API proxy, file storage
+server.cjs            local HTTP server, Kobo API proxy, AI model relay (Anthropic / Ollama), file storage
 launch.cjs            starts the server in the background (used by the installed shortcuts)
 installer/            Windows per-user installer script
 scripts/              release zip and single-executable build scripts
@@ -146,6 +195,9 @@ public/js/external.js CSV / XML / GeoJSON media files → secondary instances
 public/js/render.js   renders a form session to the DOM (pages / one-page views)
 public/js/format.js   markdown + safe inline HTML for labels
 public/js/scenario.js test scenarios: capture answers, load them into a (newer) form, report differences
+public/js/synth.js    synthetic interviews: walk the form, agent prompts, random answers, findings, coverage
+public/js/koboexport.js  Kobo-style CSV export (main table + one table per repeat)
+public/js/synthetic.js   synthetic data page: runs, progress, report
 public/js/app.js      pages: forms list, settings, fill, submissions
 public/sample-form.xml  demo form (uses public/sample-media/)
 ```

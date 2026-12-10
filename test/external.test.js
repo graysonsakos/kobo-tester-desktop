@@ -85,6 +85,7 @@ test('search(): contains over several columns, sortby, static choices, label for
   assert.deepEqual([...form.searchFiles], ['markets.csv']);
   const markets = csvToInstance(readFileSync(new URL('../public/sample-media/markets.csv', import.meta.url), 'utf8'));
   const s = new FormSession(form, { externalData: { markets, facilities: csvToInstance(facilitiesCsv) } });
+  s.setValue(s.nodesAt('/data/consent')[0], 'yes'); // the hh section is only relevant after consent
   const at = (p) => s.nodesAt(p)[0];
   const ctl = form.controlsByPath.get('/data/hh/market');
   const vals = () => s.choices(ctl, at('/data/hh/market')).map((c) => c.value);
@@ -106,6 +107,7 @@ test('search(): matches, 6-argument filter, ${} refs, missing file', () => {
   const form = new XForm(xml);
   const markets = csvToInstance(readFileSync(new URL('../public/sample-media/markets.csv', import.meta.url), 'utf8'));
   const s = new FormSession(form, { externalData: { markets } });
+  s.setValue(s.nodesAt('/data/consent')[0], 'yes'); // the hh section is only relevant after consent
   const at = (p) => s.nodesAt(p)[0];
   const ctl = form.controlsByPath.get('/data/hh/market');
   s.setValue(at('/data/hh/market_q'), 'm');
@@ -127,6 +129,7 @@ test('choice filter with an absolute path to the main instance (pyxform ${ref} s
   );
   const form = new XForm(xml);
   const s = new FormSession(form, { externalData: { facilities: csvToInstance(facilitiesCsv) } });
+  s.setValue(s.nodesAt('/data/consent')[0], 'yes'); // the hh section is only relevant after consent
   const at = (p) => s.nodesAt(p)[0];
   s.setValue(at('/data/hh/state'), 'borno');
   assert.deepEqual(s.choices(form.controlsByPath.get('/data/hh/lga'), at('/data/hh/lga')).map((c) => c.value), ['maiduguri', 'konduga']);
