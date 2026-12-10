@@ -115,13 +115,9 @@ Set this up in **Settings › AI agent**. Pick a provider, paste its API key, th
 
 Each provider's key is saved separately, so you can switch providers without re-entering keys. Keys are stored in `config.json` and only sent to the provider they belong to. With any provider except Ollama (or a local OpenAI-compatible server), the form's questions and the generated answers are sent to that provider.
 
+Interview planning may require a stronger (more costly) model than questionnaire filling. You can choose different model specification in settings for planning and filling. If blank, the planning model is the same as the filling model.
+
 Use **Save & test** to check the connection. 
-
-
-
-**Plan each household's members up front (AI agent, on by default).** On forms with a household roster, most turns go on the same few questions for every member. With this setting the run first asks the model once which roster questions record a member's name, age, sex, relationship and birth year/month, which choice codes mean what, and in what order the form wants members listed (e.g. respondent first, then the head). The planner then lists each interview's members along with its brief, and those roster answers are entered directly from the plan instead of being asked turn by turn; the agent sees the household in its brief and answers everything else. This should save model turns for cheaper processing.
-
-In **Advanced** on the run page you can set how many interviews run at the same time, how many questions the agent sees per turn, a random seed (the same seed with brute force gives the same data, including the form's own `random()` calculations), the CSV separator and the `_submitted_by` name.
 
 ## External files (CSV / XML / GeoJSON)
 
