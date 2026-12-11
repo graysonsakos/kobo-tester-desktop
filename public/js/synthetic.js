@@ -28,6 +28,8 @@ import {
   householdPrefill,
 } from './synth.js';
 import { koboCsv } from './koboexport.js';
+import { findingTitle, levelName, findingsRows, FINDINGS_COLUMNS, reportSheets } from './synthreport.js';
+import { xlsxWorkbook, toCsv } from './xlsx.js';
 
 const PLAN_CHUNK = 20;
 let active = null; // the run in progress (survives navigating to a run's report and back)
@@ -38,21 +40,6 @@ if (typeof window !== 'undefined') {
     if (active?.running) e.preventDefault();
   });
 }
-
-const FINDING_TITLES = {
-  error: 'Interview failed',
-  'plan-rejected': 'Planned answer rejected',
-  'expression-error': 'Expression error',
-  'invalid-at-end': 'Problem in the finished entry',
-  'no-choices': 'Required question with no choices',
-  'no-valid-value': 'No value passes the checks',
-  'constraint-accepted': 'Invalid value accepted',
-  'constraint-rejected': 'Invalid value rejected (as expected)',
-  'answer-rejected': 'Agent answer rejected',
-  fallback: 'Random value used',
-  'turn-limit': 'Turn limit reached',
-  'agent-note': 'Agent observation',
-};
 
 export async function syntheticPage(formId, runId, deps) {
   const { api, h, page, toast, busy, fmtDate, loadForm } = deps;
@@ -448,7 +435,7 @@ export async function startRun(s, { formId, loaded, ai, deps, onUpdate }) {
       label: brief?.label || `Interview ${index}`,
       profile: brief?.profile || '',
       objective: brief?.objective || '',
-      brief: (brief?.brief || '') + (members.length ? `\n\nHousehold members (already entered in the roster, in this order):\n${householdText(members)}` : ''),
+      brief: (brief?.brief || '') + (members.length ? `\n\nHousehold members (entered in the roster for you when the interview reaches it, in this order):\n${householdText(members)}` : ''),
       household: members,
       startedAt: start.toISOString(),
       endedAt: end.toISOString(),
@@ -547,15 +534,33 @@ async function runReport(formId, runId, loaded, deps) {
   const usage = report.usage;
 
   const findingsTable = report.findings.length
-    ? h('table', { class: 'synth-findings' },
-        h('thead', {}, h('tr', {}, h('th', {}, 'Finding'), h('th', {}, 'Question'), h('th', {}, 'Detail'), h('th', {}, 'Interviews'))),
-        h('tbody', {}, report.findings.map((f) =>
-          h('tr', { class: f.level },
-            h('td', {}, FINDING_TITLES[f.type] || f.type),
-            h('td', {}, f.id ? h('code', {}, f.id) : ''),
-            h('td', {}, f.message),
-            h('td', {}, `${f.interviews.length}× `, f.interviews.slice(0, 8).flatMap((n) => [ivLink(n), ' ']), f.interviews.length > 8 ? '…' : '')))))
+    ? h('div', { class: 'table-scroll' },
+        h('table', { class: 'synth-findings' },
+          h('colgroup', {}, h('col', { class: 'c-finding' }), h('col', { class: 'c-question' }), h('col', { class: 'c-detail' }), h('col', { class: 'c-interviews' })),
+          h('thead', {}, h('tr', {}, h('th', {}, 'Finding'), h('th', {}, 'Question'), h('th', {}, 'Detail'), h('th', {}, 'Interviews'))),
+          h('tbody', {}, report.findings.map((f) =>
+            h('tr', { class: f.level },
+              h('td', {}, h('div', { class: 'finding-name' }, h('span', { class: `level-dot ${f.level}`, title: levelName(f.level) }), h('span', {}, findingTitle(f.type)))),
+              h('td', {}, f.id ? h('code', {}, f.id.split('/').flatMap((part, i, all) => (i < all.length - 1 ? [part + '/', h('wbr')] : [part]))) : h('span', { class: 'muted' }, '—')), // wrap after a /, not mid-name
+              h('td', { class: 'finding-detail' }, f.message),
+              h('td', {},
+                h('div', { class: 'iv-count' }, `${f.interviews.length} interview${f.interviews.length === 1 ? '' : 's'}`),
+                h('div', { class: 'iv-links' }, f.interviews.slice(0, 8).map((n) => ivLink(n)), f.interviews.length > 8 ? h('span', { class: 'muted' }, `+${f.interviews.length - 8} more`) : null)))))))
     : h('div', { class: 'empty' }, 'No findings.');
+
+  // Exports: the findings table as CSV, and the whole report as an Excel workbook.
+  const fileBase = `${String(run.formTitle || loaded.form.title || formId).replace(/[\\/:*?"<>|]+/g, '_').trim() || 'form'}_${run.id}`;
+  const download = (data, type, filename) => {
+    const url = URL.createObjectURL(new Blob([data], { type }));
+    const link = h('a', { href: url, download: filename });
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+  const exportFindingsCsv = () => download(toCsv(FINDINGS_COLUMNS, findingsRows(report.findings)), 'text/csv;charset=utf-8', `${fileBase}_findings.csv`);
+  const exportXlsx = () =>
+    download(xlsxWorkbook(reportSheets(run, report)), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', `${fileBase}_report.xlsx`);
 
   const cov = report.coverage;
   const coverageEl = cov
@@ -585,7 +590,7 @@ async function runReport(formId, runId, loaded, deps) {
         iv.objective ? h('span', { class: 'muted small' }, ` ${iv.objective}`) : null),
       iv.brief ? h('p', { class: 'small pre-line' }, iv.brief) : null,
       h('div', { class: 'muted small' }, [`started ${fmtDate(iv.startedAt)}`, iv.turns != null ? `${iv.turns} turn${iv.turns === 1 ? '' : 's'}${run.method === 'ai' && iv.turns ? ` (${Math.round(((iv.log || []).filter((l) => l.by === "agent").length / iv.turns) * 10) / 10} answers per turn)` : ''}` : '', (iv.log || []).some((l) => l.by === 'plan') ? `${(iv.log || []).filter((l) => l.by === 'plan' && l.ok).length} answers from the household plan` : '', iv.profile ? `profile: ${iv.profile}` : ''].filter(Boolean).join(' · ')),
-      iv.findings?.length ? h('ul', { class: 'small' }, iv.findings.map((f) => h('li', { class: f.level }, `${FINDING_TITLES[f.type] || f.type}${f.id ? ` (${f.id})` : ''}: ${f.message}`))) : null,
+      iv.findings?.length ? h('ul', { class: 'small' }, iv.findings.map((f) => h('li', { class: f.level }, `${findingTitle(f.type)}${f.id ? ` (${f.id})` : ''}: ${f.message}`))) : null,
       iv.log?.length
         ? h('details', { class: 'small' }, h('summary', {}, `Answers (${iv.log.length})`),
             h('table', { class: 'synth-answers' }, h('tbody', {}, iv.log.map((l) => h('tr', { class: l.ok ? '' : 'rejected' }, h('td', {}, h('code', {}, l.id)), h('td', {}, l.value), h('td', { class: 'muted' }, l.by + (l.expectReject ? ' (testing)' : '')), h('td', { class: 'muted' }, l.ok ? '' : l.error || 'rejected'))))))
@@ -597,7 +602,10 @@ async function runReport(formId, runId, loaded, deps) {
 
   page(
     h('button', { class: 'link back', onclick: () => (location.hash = `#/synth/${encodeURIComponent(formId)}`) }, '← Synthetic data'),
-    h('h1', {}, `${run.formTitle || loaded.form.title}: ${run.method === 'ai' ? 'AI agent' : 'brute force'} run`),
+    h('div', { class: 'row report-head' },
+      h('h1', {}, `${run.formTitle || loaded.form.title}: ${run.method === 'ai' ? 'AI agent' : 'brute force'} run`),
+      h('span', { class: 'spacer' }),
+      h('button', { class: 'small', title: 'Summary, findings, coverage, interviews, issues, answers and dataset files, each on its own sheet', onclick: exportXlsx }, 'Export report (.xlsx)')),
     h('p', { class: 'sub' },
       [`${fmtDate(run.createdAt)}`, `${run.done ?? run.interviews.length} of ${run.count} interviews`, run.status, run.ai ? `model ${run.ai.model}${run.ai.planModel ? ` (planning: ${run.ai.planModel})` : ''}` : '', run.method !== 'ai' && run.explore != null ? `go deeper ${run.explore}%` : '', `seed ${run.seed}`].filter(Boolean).join(' · ')),
     h('div', { class: 'panel' },
@@ -614,7 +622,12 @@ async function runReport(formId, runId, loaded, deps) {
           run.profiles ? h('div', {}, h('h3', {}, 'Respondent profiles'), h('pre', { class: 'synth-pre' }, run.profiles)) : null,
           run.objectives ? h('div', {}, h('h3', {}, 'Testing objectives'), h('pre', { class: 'synth-pre' }, run.objectives)) : null)
       : null,
-    h('div', { class: 'panel' }, h('h2', {}, 'Findings'), findingsTable),
+    h('div', { class: 'panel' },
+      h('div', { class: 'row panel-head' },
+        h('h2', {}, `Findings${report.findings.length ? ` (${report.findings.length})` : ''}`),
+        h('span', { class: 'spacer' }),
+        report.findings.length ? h('button', { class: 'small secondary', title: 'Download the findings table as a CSV file', onclick: exportFindingsCsv }, 'Export CSV') : null),
+      findingsTable),
     coverageEl ? h('div', { class: 'panel' }, h('h2', {}, 'Coverage'), coverageEl) : null,
     h('div', { class: 'panel' }, h('h2', {}, `Interviews (${run.interviews.length})`), interviews.length ? interviews : h('div', { class: 'empty' }, 'None.'))
   );

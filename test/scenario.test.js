@@ -122,3 +122,80 @@ test('scenario: fewer repeat instances in the scenario replace extra ones', () =
   applyScenario(b, captureScenario(small, { sections: ['visits'] }).xml);
   assert.deepEqual(b.nodesAt('/data/visits/place').map((n) => n.value), ['A']);
 });
+
+// Like the FDS household roster: a repeat whose count is a calculation over another
+// repeat (HHsize = count(hhroster)), a group whose only content is such a repeat, and
+// a random() draw that decides which questions are shown.
+const rosterXml = `<?xml version="1.0"?>
+<h:html xmlns="http://www.w3.org/2002/xforms" xmlns:h="http://www.w3.org/1999/xhtml" xmlns:jr="http://openrosa.org/javarosa">
+  <h:head><h:title>Roster</h:title>
+    <model>
+      <instance>
+        <data id="roster">
+          <hhrostergp>
+            <hhroster jr:template=""><name/></hhroster>
+            <HHsize/>
+            <HHmemberInfo jr:template=""><otherinfo><sex/><age/></otherinfo></HHmemberInfo>
+          </hhrostergp>
+          <rosterPart><rosterPart2 jr:template=""><married/></rosterPart2></rosterPart>
+          <pick/>
+          <moduleA/>
+          <moduleB/>
+          <meta><instanceID/></meta>
+        </data>
+      </instance>
+      <bind nodeset="/data/hhrostergp/hhroster/name" type="string" required="true()"/>
+      <bind nodeset="/data/hhrostergp/HHsize" type="string" calculate="count( /data/hhrostergp/hhroster )"/>
+      <bind nodeset="/data/hhrostergp/HHmemberInfo/otherinfo/sex" type="string" required="true()"/>
+      <bind nodeset="/data/hhrostergp/HHmemberInfo/otherinfo/age" type="int" required="true()"/>
+      <bind nodeset="/data/rosterPart/rosterPart2/married" type="string"/>
+      <bind nodeset="/data/pick" type="string" calculate="once(random())"/>
+      <bind nodeset="/data/moduleA" type="string" relevant=" /data/pick  &lt; 0.5"/>
+      <bind nodeset="/data/moduleB" type="string" relevant=" /data/pick  &gt;= 0.5"/>
+      <bind nodeset="/data/meta/instanceID" type="string" readonly="true()" jr:preload="uid"/>
+    </model>
+  </h:head>
+  <h:body>
+    <group ref="/data/hhrostergp">
+      <repeat nodeset="/data/hhrostergp/hhroster"><input ref="/data/hhrostergp/hhroster/name"/></repeat>
+      <group ref="/data/hhrostergp/HHmemberInfo"><repeat nodeset="/data/hhrostergp/HHmemberInfo" jr:count=" /data/hhrostergp/HHsize ">
+        <group ref="/data/hhrostergp/HHmemberInfo/otherinfo">
+          <input ref="/data/hhrostergp/HHmemberInfo/otherinfo/sex"/><input ref="/data/hhrostergp/HHmemberInfo/otherinfo/age"/>
+        </group>
+      </repeat></group>
+    </group>
+    <group ref="/data/rosterPart"><repeat nodeset="/data/rosterPart/rosterPart2" jr:count=" /data/hhrostergp/HHsize "><input ref="/data/rosterPart/rosterPart2/married"/></repeat></group>
+    <input ref="/data/moduleA"/>
+    <input ref="/data/moduleB"/>
+  </h:body>
+</h:html>`;
+
+test('a full instance (e.g. a synthetic interview) loads into repeats counted by a calculation', () => {
+  const form = new XForm(rosterXml);
+  const filled = new FormSession(form, { random: () => 0.9 });
+  for (const n of ['Ada', 'Bo', 'Cy']) s_set(filled, filled.addRepeat('/data/hhrostergp/hhroster', at(filled, '/data/hhrostergp')).elements[0], n);
+  ['f', 'm', 'f'].forEach((sex, i) => {
+    s_set(filled, at(filled, '/data/hhrostergp/HHmemberInfo/otherinfo/sex', i), sex);
+    s_set(filled, at(filled, '/data/hhrostergp/HHmemberInfo/otherinfo/age', i), String(30 + i));
+    s_set(filled, at(filled, '/data/rosterPart/rosterPart2/married', i), 'yes');
+  });
+  s_set(filled, at(filled, '/data/moduleB'), 'b-answer');
+  assert.equal(val(filled, '/data/hhrostergp/HHsize'), '3');
+
+  // Opened as a new entry, whose own random draw would pick the other module.
+  const opened = new FormSession(form, { random: () => 0.1 });
+  const r = applyScenario(opened, filled.toXML());
+  assert.deepEqual(r.missing, []);
+  assert.deepEqual(r.notRelevant, []);
+  assert.equal(opened.nodesAt('/data/hhrostergp/HHmemberInfo').length, 3);
+  assert.deepEqual([0, 1, 2].map((i) => val(opened, '/data/hhrostergp/HHmemberInfo/otherinfo/sex', i)), ['f', 'm', 'f']);
+  assert.deepEqual([0, 1, 2].map((i) => val(opened, '/data/hhrostergp/HHmemberInfo/otherinfo/age', i)), ['30', '31', '32']);
+  assert.deepEqual([0, 1, 2].map((i) => val(opened, '/data/rosterPart/rosterPart2/married', i)), ['yes', 'yes', 'yes']);
+  assert.equal(val(opened, '/data/pick'), val(filled, '/data/pick'));
+  assert.equal(val(opened, '/data/moduleB'), 'b-answer');
+  assert.deepEqual(opened.validateAll().map((e) => e.path), []);
+});
+
+function s_set(s, node, v) {
+  s.setValue(node, v);
+}

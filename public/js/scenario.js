@@ -63,7 +63,11 @@ function formIndex(session) {
     walk(tmpl, path);
   }
   for (const n of ambiguous) byName.delete(n);
-  return { paths, byName };
+  // Paths that are groups (they contain something), including groups whose only
+  // content is a repeat that has no instances yet, so they look empty in the instance.
+  const groups = new Set();
+  for (const p of paths) groups.add(p.slice(0, p.lastIndexOf('/')));
+  return { paths, byName, groups };
 }
 
 // Top-level sections of the form (groups, repeats, and "other questions").
@@ -233,12 +237,15 @@ export function applyScenario(session, xml) {
       if (repeatPaths.has(path)) {
         apply(s, d); // a repeat instance (possibly with nothing filled in yet)
       } else if (s.elements.length) {
-        if (!d.elements.length) report.missing.push(srcPath(s)); // was a group, now a question
+        if (!d.elements.length && !index.groups.has(path)) report.missing.push(srcPath(s)); // was a group, now a question
         else apply(s, d);
-      } else if (d.elements.length) {
-        report.missing.push(srcPath(s)); // was a question, now a group
-      } else if (s.attr(SEED_ATTR) != null) {
-        if (isRandomNode(session, d)) d.value = s.value; // recalculate() keeps an existing random value
+      } else if (d.elements.length || index.groups.has(path)) {
+        if (s.value !== '') report.missing.push(srcPath(s)); // was a question, now a group
+      } else if (s.attr(SEED_ATTR) != null || (s.value !== '' && isRandomNode(session, d))) {
+        // Random draws (marked in saved scenarios; any saved value in full instance XML,
+        // e.g. a synthetic interview) are kept so the entry follows the same branch.
+        // recalculate() keeps an existing random value.
+        if (isRandomNode(session, d)) d.value = s.value;
       } else if (!isAnswerNode(session, d)) {
         report.skippedCalculated++;
       } else {

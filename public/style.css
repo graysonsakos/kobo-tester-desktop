@@ -281,8 +281,28 @@ label.check { display: flex; gap: 6px; align-items: baseline; font-size: 14px; c
 .synth-log { margin: 8px 0 0; padding-left: 18px; font-size: 13px; }
 .synth-log li.warn, .synth-findings tr.warn td:first-child, .synth-iv li.warn { color: var(--warn); }
 .synth-log li.bad, .synth-findings tr.error td:first-child, .synth-iv li.error { color: var(--danger); }
-.synth-findings td { font-size: 13px; vertical-align: top; }
+.table-scroll { overflow-x: auto; }
+.synth-findings { table-layout: fixed; min-width: 720px; }
+.synth-findings col.c-finding { width: 22%; }
+.synth-findings col.c-question { width: 22%; }
+.synth-findings col.c-detail { width: auto; }
+.synth-findings col.c-interviews { width: 150px; }
+.synth-findings th { white-space: nowrap; }
+.synth-findings td { font-size: 13px; vertical-align: top; overflow-wrap: anywhere; line-height: 1.45; }
+.synth-findings tbody tr:nth-child(even) td { background: color-mix(in srgb, var(--bg) 55%, transparent); }
+.synth-findings td code { display: inline-block; max-width: 100%; background: var(--bg); border: 1px solid var(--border); border-radius: 4px; padding: 1px 5px; overflow-wrap: break-word; }
+/* Flex on an inner div, never on the td itself: a flex td stops being a table cell and drifts out of line with its row. */
+.synth-findings .finding-name { display: flex; gap: 8px; align-items: baseline; font-weight: 600; }
+.synth-findings .finding-detail { white-space: pre-line; }
+.synth-findings .iv-count { font-weight: 600; margin-bottom: 2px; }
+.synth-findings .iv-links { display: flex; flex-wrap: wrap; gap: 2px 8px; }
 .synth-findings tr.info td { color: var(--muted); }
+.synth-findings tr.info .finding-name { font-weight: 500; }
+.level-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); transform: translateY(-1px); }
+.level-dot.error { background: var(--danger); }
+.level-dot.warn { background: #d99a00; }
+.report-head { align-items: flex-start; }
+.report-head h1 { flex: 1 1 400px; }
 .synth-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
 .synth-chips code { background: var(--bg); border: 1px solid var(--border); border-radius: 4px; padding: 1px 6px; }
 .synth-iv { border-bottom: 1px solid var(--border); padding: 8px 0; }

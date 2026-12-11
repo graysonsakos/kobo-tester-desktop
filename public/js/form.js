@@ -789,14 +789,15 @@ export class FormSession {
       if (hidden) for (const n of hidden) dirty.add(n);
     };
     if (dirty) markDirty(changedName);
-    for (let pass = 0; pass < 5; pass++) {
+    for (let pass = 0; pass < 6; pass++) {
       // Relevance is cached per pass: a calculation that changes it shows up in the next pass.
       if (pass) this.dataChanged();
-      const structural = this.syncRepeatCounts();
-      if (structural) this.dataChanged();
-      if (structural) dirty = null;
       const changedNow = new Set();
-      let changed = structural;
+      let changed = false;
+      // Calculations run before repeat counts are synced: a count read from a calculation
+      // (e.g. HHsize = count(hhroster)) must be up to date first. Otherwise repeat
+      // instances that already hold answers (loaded from a scenario or a synthetic
+      // interview) are removed for a stale count and then added back empty.
       for (const node of this.root.descendants()) {
         const b = this.bindFor(node);
         if (!b?.calculate || node.elements.length) continue;
@@ -818,6 +819,13 @@ export class FormSession {
           changedNow.add(node.localName);
           markDirty(node.localName); // later calculations in this pass that read it
         }
+      }
+      if (changed) this.dataChanged();
+      if (this.syncRepeatCounts()) {
+        // New or removed instances: recalculate everything in the next pass.
+        this.dataChanged();
+        dirty = null;
+        changed = true;
       }
       if (!changed) break;
       // Earlier calculations that read something changed late in the pass.
